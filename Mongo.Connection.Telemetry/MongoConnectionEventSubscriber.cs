@@ -32,6 +32,8 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
     /// </summary>
     public const string MeterName = "Mongo.Connection.Telemetry";
 
+    internal const string WaitTimeInstrumentName = "db.client.connection.wait_time";
+
     private const string CheckoutActivityName = "MongoDb connection received from pool";
     private const string IdleTagName = "db.client.connection.pool.idle";
     private const string ConnectionStateTagName = "db.client.connection.checkout.connection_state";
@@ -101,7 +103,7 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
             "{connection}",
             "Maximum number of connections in the pool.");
         _connectionWaitTime = Meter.CreateHistogram<double>(
-            "db.client.connection.wait_time",
+            WaitTimeInstrumentName,
             "ms",
             "Time spent waiting to obtain a connection from the pool.",
             advice: new InstrumentAdvice<double>

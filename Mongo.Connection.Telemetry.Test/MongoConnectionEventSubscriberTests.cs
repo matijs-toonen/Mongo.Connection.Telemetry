@@ -12,6 +12,7 @@ using Xunit;
 
 namespace Mongo.Connection.Telemetry.Test;
 
+[Collection("MongoConnectionTelemetry")]
 public class MongoConnectionEventSubscriberTests : IDisposable
 {
     private const int SlowCheckoutThresholdInMilliseconds = 10;

@@ -1,9 +1,13 @@
+using System.Net;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using MongoDB.Driver.Core.Clusters;
 using MongoDB.Driver.Core.Configuration;
+using MongoDB.Driver.Core.Connections;
 using MongoDB.Driver.Core.Events;
+using MongoDB.Driver.Core.Servers;
 using OpenTelemetry;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Trace;
@@ -11,6 +15,7 @@ using Xunit;
 
 namespace Mongo.Connection.Telemetry.Test;
 
+[Collection("MongoConnectionTelemetry")]
 public class MongoConnectionTracingExtensionsTests
 {
     private const string PoolName = "test-pool";
@@ -193,5 +198,66 @@ public class MongoConnectionTracingExtensionsTests
     {
         var act = () => MongoConnectionTracingExtensions.AddMongoConnectionMetrics(null!);
         act.Should().Throw<ArgumentNullException>();
+    }
+
+    [Fact]
+    public void AddMongoConnectionMetrics_AppliesCustomHistogramBoundariesToWaitTimeMetric()
+    {
+        var capturedBounds = new List<double>();
+        var customConfiguration = new ExplicitBucketHistogramConfiguration
+        {
+            Boundaries = [5, 10, 25, 50, 100]
+        };
+
+        using var meterProvider = Sdk.CreateMeterProviderBuilder()
+            .AddMongoConnectionMetrics(customConfiguration)
+            .AddReader(new BaseExportingMetricReader(new WaitTimeBucketExporter(capturedBounds)))
+            .Build();
+
+        var subscriber = new MongoConnectionEventSubscriber(
+            "custom-boundaries-test",
+            new MongoConnectionTracingOptions(),
+            NullLogger.Instance);
+        var serverId = new ServerId(new ClusterId(), new DnsEndPoint("custom-boundaries-host", 27017));
+        var connectionId = new ConnectionId(serverId, 1);
+
+        subscriber.TryGetEventHandler<ConnectionPoolOpenedEvent>(out var openedHandler).Should().BeTrue();
+        openedHandler(new ConnectionPoolOpenedEvent(serverId, new ConnectionPoolSettings(maxConnections: 2)));
+
+        subscriber.TryGetEventHandler<ConnectionPoolCheckedOutConnectionEvent>(out var checkedOutHandler).Should().BeTrue();
+        checkedOutHandler(new ConnectionPoolCheckedOutConnectionEvent(connectionId, TimeSpan.FromMilliseconds(12), 1));
+
+        meterProvider.ForceFlush().Should().BeTrue();
+
+        capturedBounds.Should().Equal(5, 10, 25, 50, 100, double.PositiveInfinity);
+    }
+
+    private sealed class WaitTimeBucketExporter(List<double> capturedBounds) : BaseExporter<Metric>
+    {
+        public override ExportResult Export(in Batch<Metric> batch)
+        {
+            foreach (var metric in batch)
+            {
+                if (metric.Name != "db.client.connection.wait_time")
+                {
+                    continue;
+                }
+
+                foreach (ref readonly var metricPoint in metric.GetMetricPoints())
+                {
+                    if (capturedBounds.Count == 0)
+                    {
+                        foreach (var bucket in metricPoint.GetHistogramBuckets())
+                        {
+                            capturedBounds.Add(bucket.ExplicitBound);
+                        }
+                    }
+
+                    break;
+                }
+            }
+
+            return ExportResult.Success;
+        }
     }
 }

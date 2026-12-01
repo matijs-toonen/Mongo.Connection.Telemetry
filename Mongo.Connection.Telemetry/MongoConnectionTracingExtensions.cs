@@ -105,7 +105,6 @@ public static class MongoConnectionTracingExtensions
         };
 
         return metricProviderBuilder.AddMeter(MongoConnectionEventSubscriber.MeterName)
-            .AddView(MongoConnectionEventSubscriber.MeterName, bucketHistogramConfiguration);
+            .AddView(MongoConnectionEventSubscriber.WaitTimeInstrumentName, bucketHistogramConfiguration);
     }
 }
-

@@ -101,7 +101,7 @@ public static class MongoConnectionTracingExtensions
         ArgumentNullException.ThrowIfNull(metricProviderBuilder);
         bucketHistogramConfiguration ??= new ExplicitBucketHistogramConfiguration
         {
-            Boundaries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 50, 100, 250, 500, 1000, 5000, 10_000]
+            Boundaries = [0, 0.25d, 0.5d, 0.75d, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 50, 100, 250, 500, 1000, 5000, 10_000]
         };
 
         return metricProviderBuilder.AddMeter(MongoConnectionEventSubscriber.MeterName)

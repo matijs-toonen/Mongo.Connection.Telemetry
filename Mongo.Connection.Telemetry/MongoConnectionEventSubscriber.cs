@@ -108,7 +108,7 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
             "Time spent waiting to obtain a connection from the pool.",
             advice: new InstrumentAdvice<double>
             {
-                HistogramBucketBoundaries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 50, 100, 250, 500, 1000, 5000, 10_000]
+                HistogramBucketBoundaries = [0, 0.25d, 0.5d, 0.75d, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 50, 100, 250, 500, 1000, 5000, 10_000]
             });
     }
 

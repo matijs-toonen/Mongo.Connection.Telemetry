@@ -34,6 +34,9 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
 
     private const string CheckoutActivityName = "MongoDb connection received from pool";
     private const string IdleTagName = "db.client.connection.pool.idle";
+    private const string ConnectionStateTagName = "db.client.connection.checkout.connection_state";
+    private const string InitializingConnectionState = "initializing";
+    private const string WarmedUpConnectionState = "warmed_up";
 
     private static readonly ActivitySource ActivitySource = new(ActivitySourceName);
     private static readonly Meter Meter = new(MeterName);
@@ -47,6 +50,7 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
 
     private readonly Action<ConnectionPoolOpenedEvent> _openedHandler;
     private readonly Action<ConnectionPoolCheckingOutConnectionEvent> _checkingOutHandler;
+    private readonly Action<ConnectionPoolAddingConnectionEvent> _addingConnectionHandler;
     private readonly Action<ConnectionPoolCheckedOutConnectionEvent> _checkedOutHandler;
     private readonly Action<ConnectionPoolCheckedInConnectionEvent> _checkedInHandler;
     private readonly Action<ConnectionPoolCheckingOutConnectionFailedEvent> _checkingOutFailedHandler;
@@ -65,6 +69,7 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         _idleAfterNoRequests = TimeSpan.FromSeconds(options.IdleAfterNoRequestsInSeconds);
         _openedHandler = Handle;
         _checkingOutHandler = Handle;
+        _addingConnectionHandler = Handle;
         _checkedOutHandler = Handle;
         _checkedInHandler = Handle;
         _checkingOutFailedHandler = Handle;
@@ -120,6 +125,12 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
             return true;
         }
 
+        if (typeof(TEvent) == typeof(ConnectionPoolAddingConnectionEvent))
+        {
+            handler = Unsafe.As<Action<TEvent>>(_addingConnectionHandler);
+            return true;
+        }
+
         if (typeof(TEvent) == typeof(ConnectionPoolCheckedOutConnectionEvent))
         {
             handler = Unsafe.As<Action<TEvent>>(_checkedOutHandler);
@@ -156,23 +167,34 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         poolState.TrackPeakPendingRequests();
     }
 
+    // Background pool maintenance (e.g. warming up minPoolSize) emits ConnectionPoolAddingConnectionEvent without an
+    // OperationId and never checks out a connection, so only events tied to an OperationId are tracked here.
+    private void Handle(ConnectionPoolAddingConnectionEvent @event)
+    {
+        if (@event.OperationId is { } operationId)
+        {
+            GetPoolState(@event.ServerId).MarkInitializingConnection(operationId);
+        }
+    }
+
     private void Handle(ConnectionPoolCheckedOutConnectionEvent @event)
     {
         var poolState = GetPoolState(@event.ConnectionId.ServerId);
         poolState.RecordRequest();
         var connectionsInUse = poolState.Acquire();
         poolState.TryEndCheckout();
+        var isInitializing = @event.OperationId is { } operationId && poolState.TryConsumeInitializingConnection(operationId);
         var maxPoolSize = poolState.MaxPoolSize;
 
         poolState.TrackPeakConnectionsInUse();
-        RecordWaitTime(poolState, @event.Duration, failureReason: null);
+        RecordWaitTime(poolState, @event.Duration, isInitializing, failureReason: null);
 
         if (@event.Duration < _slowCheckoutThreshold)
         {
             return;
         }
 
-        Report(@event.Duration, connectionsInUse, maxPoolSize, failureReason: null);
+        Report(@event.Duration, connectionsInUse, maxPoolSize, isInitializing, failureReason: null);
     }
 
     private void Handle(ConnectionPoolCheckedInConnectionEvent @event) =>
@@ -183,12 +205,13 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         var poolState = GetPoolState(@event.ServerId);
         poolState.RecordRequest();
         poolState.TryEndCheckout();
+        var isInitializing = @event.OperationId is { } operationId && poolState.TryConsumeInitializingConnection(operationId);
         var failureReason = @event.Reason.ToString();
         var connectionsInUse = poolState.ConnectionsInUse;
         var maxPoolSize = poolState.MaxPoolSize;
 
-        RecordWaitTime(poolState, @event.Duration, failureReason);
-        Report(@event.Duration, connectionsInUse, maxPoolSize, failureReason);
+        RecordWaitTime(poolState, @event.Duration, isInitializing, failureReason);
+        Report(@event.Duration, connectionsInUse, maxPoolSize, isInitializing, failureReason);
     }
 
     private PoolState GetPoolState(ServerId serverId) =>
@@ -213,9 +236,10 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
             .Where(poolState => poolState.MaxPoolSize > 0)
             .Select(poolState => new Measurement<int>(poolState.MaxPoolSize, poolState.CreateTags()));
 
-    private void RecordWaitTime(PoolState poolState, TimeSpan waited, string? failureReason)
+    private void RecordWaitTime(PoolState poolState, TimeSpan waited, bool isInitializing, string? failureReason)
     {
         var tags = poolState.CreateTags();
+        tags.Add(ConnectionStateTagName, isInitializing ? InitializingConnectionState : WarmedUpConnectionState);
 
         if (failureReason is not null)
         {
@@ -225,11 +249,11 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         _connectionWaitTime.Record(waited.TotalMilliseconds, tags);
     }
 
-    private void Report(TimeSpan waited, int connectionsInUse, int maxPoolSize, string? failureReason)
+    private void Report(TimeSpan waited, int connectionsInUse, int maxPoolSize, bool isInitializing, string? failureReason)
     {
         var exhausted = maxPoolSize > 0 && connectionsInUse >= maxPoolSize;
 
-        AddSpan(waited, connectionsInUse, maxPoolSize, failureReason);
+        AddSpan(waited, connectionsInUse, maxPoolSize, isInitializing, failureReason);
 
         if (failureReason is not null)
         {
@@ -241,7 +265,7 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         }
     }
 
-    private static void AddSpan(TimeSpan waited, int connectionsInUse, int maxPoolSize, string? failureReason)
+    private static void AddSpan(TimeSpan waited, int connectionsInUse, int maxPoolSize, bool isInitializing, string? failureReason)
     {
         var endTime = DateTimeOffset.UtcNow;
 
@@ -260,6 +284,7 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         activity.SetTag("db.client.connection.wait_time_ms", waited.TotalMilliseconds);
         activity.SetTag("db.client.connection.count", connectionsInUse);
         activity.SetTag("db.client.connection.max", maxPoolSize);
+        activity.SetTag(ConnectionStateTagName, isInitializing ? InitializingConnectionState : WarmedUpConnectionState);
 
         if (failureReason is not null)
         {
@@ -280,6 +305,7 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         private readonly TimeSpan _idleAfterNoRequests;
         private readonly TagList _idleTags;
         private readonly TagList _busyTags;
+        private readonly ConcurrentDictionary<long, byte> _initializingOperations = new();
 
         private int _connectionsInUse;
         private int _pendingRequests;
@@ -363,6 +389,12 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         /// configured inactivity window has passed since then.
         /// </summary>
         public void RecordRequest() => Volatile.Write(ref _lastRequestTimestamp, Stopwatch.GetTimestamp());
+
+        public void MarkInitializingConnection(long operationId) => _initializingOperations.TryAdd(operationId, 0);
+
+        public bool TryConsumeInitializingConnection(long operationId) =>
+            _initializingOperations.TryGetValue(operationId, out _) &&
+            _initializingOperations.TryRemove(operationId, out _);
 
         public int Acquire() => Interlocked.Increment(ref _connectionsInUse);
 

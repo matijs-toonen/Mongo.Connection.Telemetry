@@ -324,7 +324,9 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         {
             _idleAfterNoRequests = idleAfterNoRequests;
             _initializingOperations = initialMaxPoolSize > 0
-                ? new ConcurrentDictionary<long, byte>(Environment.ProcessorCount, Math.Max(1, initialMaxPoolSize / 2))
+                ? new ConcurrentDictionary<long, byte>(
+                    Environment.ProcessorCount,
+                    (int)Math.Clamp(initialMaxPoolSize * 3L / 10L, 1L, 50L))
                 : new ConcurrentDictionary<long, byte>();
 
             // The server id itself is not used as a tag: it contains the cluster id, a counter that starts over on

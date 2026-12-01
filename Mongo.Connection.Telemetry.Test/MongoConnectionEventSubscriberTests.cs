@@ -12,6 +12,7 @@ using Xunit;
 
 namespace Mongo.Connection.Telemetry.Test;
 
+[Collection("MongoConnectionTelemetry")]
 public class MongoConnectionEventSubscriberTests : IDisposable
 {
     private const int SlowCheckoutThresholdInMilliseconds = 10;
@@ -71,10 +72,12 @@ public class MongoConnectionEventSubscriberTests : IDisposable
         activity.GetTagItem("db.client.connection.wait_time_ms").Should().Be(500d);
         activity.GetTagItem("db.client.connection.count").Should().Be(1);
         activity.GetTagItem("db.client.connection.max").Should().Be(MaxSize);
+        activity.GetTagItem("db.client.connection.checkout.connection_state").Should().Be("warmed_up");
         activity.TagObjects.Select(tag => tag.Key).Should().BeEquivalentTo(
             "db.client.connection.wait_time_ms",
             "db.client.connection.count",
-            "db.client.connection.max");
+            "db.client.connection.max",
+            "db.client.connection.checkout.connection_state");
     }
 
     [Fact]
@@ -120,11 +123,13 @@ public class MongoConnectionEventSubscriberTests : IDisposable
 
         var activity = _recordedActivities.Should().ContainSingle().Subject;
         activity.Status.Should().Be(ActivityStatusCode.Error);
+        activity.GetTagItem("db.client.connection.checkout.connection_state").Should().Be("warmed_up");
         activity.GetTagItem("db.client.connection.checkout.failure_reason").Should().Be(nameof(ConnectionCheckOutFailedReason.Timeout));
         activity.TagObjects.Select(tag => tag.Key).Should().BeEquivalentTo(
             "db.client.connection.wait_time_ms",
             "db.client.connection.count",
             "db.client.connection.max",
+            "db.client.connection.checkout.connection_state",
             "db.client.connection.checkout.failure_reason");
     }
 
@@ -155,10 +160,9 @@ public class MongoConnectionEventSubscriberTests : IDisposable
         listener.RecordObservableInstruments();
 
         _recordedActivities.Should().BeEmpty();
-        var waitTime = measurements.Should().ContainSingle(measurement =>
-            measurement.InstrumentName == "db.client.connection.wait_time").Subject;
+        var waitTime = WaitTimeMeasurements(measurements).Should().ContainSingle().Subject;
         ((double)waitTime.Measurement).Should().BeApproximately(5d, 0.000001d);
-        waitTime.Tags.Should().BeEquivalentTo(Tags());
+        waitTime.Tags.Should().BeEquivalentTo(WaitTimeTags());
     }
 
     [Fact]
@@ -177,11 +181,132 @@ public class MongoConnectionEventSubscriberTests : IDisposable
             TimeSpan.FromMilliseconds(25),
             ConnectionCheckOutFailedReason.Timeout));
 
-        var waitTime = measurements.Should().ContainSingle(measurement =>
-            measurement.InstrumentName == "db.client.connection.wait_time" &&
+        var waitTime = WaitTimeMeasurements(measurements).Should().ContainSingle(measurement =>
             measurement.Tags.ContainsKey("db.client.connection.checkout.failure_reason")).Subject;
         waitTime.Tags["db.client.connection.checkout.failure_reason"].Should().Be(nameof(ConnectionCheckOutFailedReason.Timeout));
-        waitTime.Tags.Should().Contain(Tags());
+        waitTime.Tags.Should().Contain(WaitTimeTags());
+    }
+
+    [Fact]
+    public void Checkout_WhenInitializingANewConnection_ReportsInitializingStateOnMetricAndSpan()
+    {
+        var measurements = new List<RecordedMeasurement>();
+        using var listener = CreateMeterListener(measurements);
+        var subscriber = CreateSubscriber();
+        Publish(subscriber, new ConnectionPoolOpenedEvent(ServerId, new ConnectionPoolSettings(maxConnections: MaxSize)));
+        Publish(subscriber, new ConnectionPoolCheckingOutConnectionEvent(ServerId, operationId: 1));
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: 1));
+
+        Publish(subscriber, new ConnectionPoolCheckedOutConnectionEvent(ConnectionId, TimeSpan.FromMilliseconds(50), operationId: 1));
+
+        var waitTime = WaitTimeMeasurements(measurements).Should().ContainSingle().Subject;
+        waitTime.Tags.Should().BeEquivalentTo(WaitTimeTags(connectionState: "initializing"));
+
+        var activity = _recordedActivities.Should().ContainSingle().Subject;
+        activity.GetTagItem("db.client.connection.checkout.connection_state").Should().Be("initializing");
+    }
+
+    [Fact]
+    public void Checkout_WhenReusingAWarmedUpConnection_ReportsWarmedUpStateOnMetricAndSpan()
+    {
+        var measurements = new List<RecordedMeasurement>();
+        using var listener = CreateMeterListener(measurements);
+        var subscriber = CreateSubscriber();
+        Publish(subscriber, new ConnectionPoolOpenedEvent(ServerId, new ConnectionPoolSettings(maxConnections: MaxSize)));
+        Publish(subscriber, new ConnectionPoolCheckingOutConnectionEvent(ServerId, operationId: 1));
+
+        Publish(subscriber, new ConnectionPoolCheckedOutConnectionEvent(ConnectionId, TimeSpan.FromMilliseconds(20), operationId: 1));
+
+        var waitTime = WaitTimeMeasurements(measurements).Should().ContainSingle().Subject;
+        waitTime.Tags.Should().BeEquivalentTo(WaitTimeTags(connectionState: "warmed_up"));
+
+        var activity = _recordedActivities.Should().ContainSingle().Subject;
+        activity.GetTagItem("db.client.connection.checkout.connection_state").Should().Be("warmed_up");
+    }
+
+    [Fact]
+    public void Checkout_ThatFailedWhileInitializingANewConnection_ReportsInitializingStateOnMetricAndSpan()
+    {
+        var measurements = new List<RecordedMeasurement>();
+        using var listener = CreateMeterListener(measurements);
+        var subscriber = CreateSubscriber();
+        Publish(subscriber, new ConnectionPoolOpenedEvent(ServerId, new ConnectionPoolSettings(maxConnections: MaxSize)));
+        Publish(subscriber, new ConnectionPoolCheckingOutConnectionEvent(ServerId, operationId: 1));
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: 1));
+
+        Publish(subscriber, new ConnectionPoolCheckingOutConnectionFailedEvent(
+            ServerId,
+            new TimeoutException(),
+            operationId: 1,
+            TimeSpan.FromMilliseconds(25),
+            ConnectionCheckOutFailedReason.ConnectionError));
+
+        var waitTime = WaitTimeMeasurements(measurements).Should().ContainSingle().Subject;
+        waitTime.Tags["db.client.connection.checkout.connection_state"].Should().Be("initializing");
+        waitTime.Tags["db.client.connection.checkout.failure_reason"].Should().Be(nameof(ConnectionCheckOutFailedReason.ConnectionError));
+
+        var activity = _recordedActivities.Should().ContainSingle().Subject;
+        activity.GetTagItem("db.client.connection.checkout.connection_state").Should().Be("initializing");
+        activity.GetTagItem("db.client.connection.checkout.failure_reason").Should().Be(nameof(ConnectionCheckOutFailedReason.ConnectionError));
+    }
+
+    [Fact]
+    public void SubsequentCheckoutWithSameOperationId_AfterInitializing_ReportsWarmedUpState()
+    {
+        var measurements = new List<RecordedMeasurement>();
+        using var listener = CreateMeterListener(measurements);
+        var subscriber = CreateSubscriber();
+        Publish(subscriber, new ConnectionPoolOpenedEvent(ServerId, new ConnectionPoolSettings(maxConnections: MaxSize)));
+
+        Publish(subscriber, new ConnectionPoolCheckingOutConnectionEvent(ServerId, operationId: 1));
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: 1));
+        Publish(subscriber, new ConnectionPoolCheckedOutConnectionEvent(ConnectionId, TimeSpan.FromMilliseconds(50), operationId: 1));
+        Publish(subscriber, new ConnectionPoolCheckedInConnectionEvent(ConnectionId, TimeSpan.Zero, operationId: 1));
+
+        Publish(subscriber, new ConnectionPoolCheckingOutConnectionEvent(ServerId, operationId: 1));
+        Publish(subscriber, new ConnectionPoolCheckedOutConnectionEvent(ConnectionId, TimeSpan.FromMilliseconds(5), operationId: 1));
+
+        WaitTimeMeasurements(measurements)
+            .Select(measurement => measurement.Tags["db.client.connection.checkout.connection_state"])
+            .Should().Equal("initializing", "warmed_up");
+    }
+
+    [Fact]
+    public void BackgroundConnectionInitializationWithoutOperationId_DoesNotAffectCheckoutState()
+    {
+        var measurements = new List<RecordedMeasurement>();
+        using var listener = CreateMeterListener(measurements);
+        var subscriber = CreateSubscriber();
+        Publish(subscriber, new ConnectionPoolOpenedEvent(ServerId, new ConnectionPoolSettings(maxConnections: MaxSize)));
+
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: null));
+
+        Publish(subscriber, new ConnectionPoolCheckingOutConnectionEvent(ServerId, operationId: 1));
+        Publish(subscriber, new ConnectionPoolCheckedOutConnectionEvent(ConnectionId, TimeSpan.FromMilliseconds(2), operationId: 1));
+        Publish(subscriber, new ConnectionPoolCheckingOutConnectionEvent(ServerId, operationId: null));
+        Publish(subscriber, new ConnectionPoolCheckedOutConnectionEvent(ConnectionId, TimeSpan.FromMilliseconds(3), operationId: null));
+
+        WaitTimeMeasurements(measurements)
+            .Select(measurement => measurement.Tags["db.client.connection.checkout.connection_state"])
+            .Should().Equal("warmed_up", "warmed_up");
+    }
+
+    [Fact]
+    public void ConnectionInitializingState_IsTrackedPerServer()
+    {
+        var measurements = new List<RecordedMeasurement>();
+        using var listener = CreateMeterListener(measurements);
+        var subscriber = CreateSubscriber();
+
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(OtherServerId, operationId: 1));
+        Publish(subscriber, new ConnectionPoolCheckedOutConnectionEvent(ConnectionId, TimeSpan.FromMilliseconds(20), operationId: 1));
+        Publish(subscriber, new ConnectionPoolCheckedOutConnectionEvent(OtherConnectionId, TimeSpan.FromMilliseconds(25), operationId: 1));
+
+        WaitTimeMeasurements(measurements)
+            .Select(measurement => (
+                measurement.Tags["db.server.connection.address"],
+                measurement.Tags["db.client.connection.checkout.connection_state"]))
+            .Should().Equal(("localhost", "warmed_up"), ("other-host", "initializing"));
     }
 
     [Fact]
@@ -553,6 +678,11 @@ public class MongoConnectionEventSubscriberTests : IDisposable
             .Should().Equal(0);
     }
 
+    private static List<RecordedMeasurement> WaitTimeMeasurements(List<RecordedMeasurement> measurements) =>
+        measurements
+            .Where(measurement => measurement.InstrumentName == "db.client.connection.wait_time")
+            .ToList();
+
     private static List<RecordedMeasurement> ConnectionCountMeasurements(List<RecordedMeasurement> measurements) =>
         measurements
             .Where(measurement =>
@@ -578,6 +708,19 @@ public class MongoConnectionEventSubscriberTests : IDisposable
             ["db.server.connection.address"] = "localhost",
             ["db.server.connection.port"] = 27017,
             ["db.client.connection.pool.idle"] = idle
+        };
+
+    private static Dictionary<string, object?> WaitTimeTags(
+        string name = Name,
+        bool idle = false,
+        string connectionState = "warmed_up") =>
+        new()
+        {
+            ["db.client.connection.name"] = name,
+            ["db.server.connection.address"] = "localhost",
+            ["db.server.connection.port"] = 27017,
+            ["db.client.connection.pool.idle"] = idle,
+            ["db.client.connection.checkout.connection_state"] = connectionState
         };
 
     private static MongoConnectionEventSubscriber CreateSubscriber(

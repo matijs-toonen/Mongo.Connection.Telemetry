@@ -143,6 +143,7 @@ builder.Services.Configure<MongoConnectionTracingOptions>(
   - `db.client.connection.wait_time_ms`: Wait time in milliseconds.
   - `db.client.connection.count`: Number of connections in use.
   - `db.client.connection.max`: Maximum connection pool size.
+  - `db.client.connection.checkout.connection_state`: Whether the checkout initialized a new connection (`initializing`) or used a warmed up connection (`warmed_up`).
   - `db.client.connection.checkout.failure_reason`: Reason for checkout failure (when failed).
 
 ### Metrics
@@ -156,9 +157,11 @@ builder.Services.Configure<MongoConnectionTracingOptions>(
   - `db.client.connection.name`: Name identifying the client instance.
   - `db.server.connection.address` / `db.server.connection.port`: Server the pool connects to.
   - `db.client.connection.pool.idle`: `true` when no connection is in use, no request is waiting in the wait queue and no checkout request was received within `IdleAfterNoRequestsInSeconds`.
+  - `db.client.connection.checkout.connection_state`: Whether the checkout initialized a new connection (`initializing`) or used a warmed up connection (`warmed_up`) (wait time histogram).
   - `db.client.connection.checkout.failure_reason`: Reason for checkout failure (wait time histogram, when failed).
 
 #### Example metrics dashboards
+Example below is done using [SigNoz](https://signoz.io/)
 ![Example metrics dashboards](./resources/example-metrics-dashboard.png)
 
 ## License

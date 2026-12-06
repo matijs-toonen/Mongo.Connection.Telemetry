@@ -53,13 +53,9 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
     private readonly Action<ConnectionPoolOpenedEvent> _openedHandler;
     private readonly Action<ConnectionPoolCheckingOutConnectionEvent> _checkingOutHandler;
     private readonly Action<ConnectionPoolAddingConnectionEvent> _addingConnectionHandler;
-    private readonly Action<ConnectionPoolAddedConnectionEvent> _addedConnectionHandler;
     private readonly Action<ConnectionPoolCheckedOutConnectionEvent> _checkedOutHandler;
     private readonly Action<ConnectionPoolCheckedInConnectionEvent> _checkedInHandler;
-    private readonly Action<ConnectionPoolRemovingConnectionEvent> _removingConnectionHandler;
     private readonly Action<ConnectionPoolCheckingOutConnectionFailedEvent> _checkingOutFailedHandler;
-    private readonly Action<ConnectionOpeningFailedEvent> _openingFailedHandler;
-    private readonly Action<ConnectionPoolClosedEvent> _closedHandler;
 
     /// <summary>
     /// Creates the subscriber for a single MongoDb client.
@@ -76,13 +72,9 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         _openedHandler = Handle;
         _checkingOutHandler = Handle;
         _addingConnectionHandler = Handle;
-        _addedConnectionHandler = Handle;
         _checkedOutHandler = Handle;
         _checkedInHandler = Handle;
-        _removingConnectionHandler = Handle;
         _checkingOutFailedHandler = Handle;
-        _openingFailedHandler = Handle;
-        _closedHandler = Handle;
 
         // Recording the number of connections in use on every checkout would only export the value of the moment the
         // metrics are collected, peaks that are over before the next collection would be invisible. The number of
@@ -101,16 +93,6 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
             "{connection}",
             "Highest number of connections in use since the previous collection.");
         _ = Meter.CreateObservableGauge(
-            "db.client.connection.available",
-            ObserveAvailableConnections,
-            "{connection}",
-            "Number of warmed-up connections currently available in the pool.");
-        _ = Meter.CreateObservableGauge(
-            "db.client.connection.connecting",
-            ObserveConnectingConnections,
-            "{connection}",
-            "Highest number of connections being established concurrently since the previous collection.");
-        _ = Meter.CreateObservableGauge(
             "db.client.connection.wait_queue",
             ObservePendingRequests,
             "{request}",
@@ -120,11 +102,6 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
             ObserveMaxConnections,
             "{connection}",
             "Maximum number of connections in the pool.");
-        _ = Meter.CreateObservableGauge(
-            "db.client.connection.max_connecting",
-            ObserveMaxConnecting,
-            "{connection}",
-            "Maximum number of connections the pool may establish concurrently.");
         _connectionWaitTime = Meter.CreateHistogram<double>(
             WaitTimeInstrumentName,
             "ms",
@@ -156,12 +133,6 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
             return true;
         }
 
-        if (typeof(TEvent) == typeof(ConnectionPoolAddedConnectionEvent))
-        {
-            handler = Unsafe.As<Action<TEvent>>(_addedConnectionHandler);
-            return true;
-        }
-
         if (typeof(TEvent) == typeof(ConnectionPoolCheckedOutConnectionEvent))
         {
             handler = Unsafe.As<Action<TEvent>>(_checkedOutHandler);
@@ -174,27 +145,9 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
             return true;
         }
 
-        if (typeof(TEvent) == typeof(ConnectionPoolRemovingConnectionEvent))
-        {
-            handler = Unsafe.As<Action<TEvent>>(_removingConnectionHandler);
-            return true;
-        }
-
         if (typeof(TEvent) == typeof(ConnectionPoolCheckingOutConnectionFailedEvent))
         {
             handler = Unsafe.As<Action<TEvent>>(_checkingOutFailedHandler);
-            return true;
-        }
-
-        if (typeof(TEvent) == typeof(ConnectionOpeningFailedEvent))
-        {
-            handler = Unsafe.As<Action<TEvent>>(_openingFailedHandler);
-            return true;
-        }
-
-        if (typeof(TEvent) == typeof(ConnectionPoolClosedEvent))
-        {
-            handler = Unsafe.As<Action<TEvent>>(_closedHandler);
             return true;
         }
 
@@ -202,15 +155,12 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         return false;
     }
 
-    // The maximum pool size and maxConnecting are settings of the client, they never change after the pool has been
-    // opened, so they are only stored the first time the pool reports them. They are published by observable
-    // instruments because the values have to be reported on every collection interval for alerting to keep seeing them.
-    private void Handle(ConnectionPoolOpenedEvent @event)
-    {
-        var poolState = GetPoolState(@event.ServerId, @event.ConnectionPoolSettings.MaxConnections);
-        poolState.TrySetMaxPoolSize(@event.ConnectionPoolSettings.MaxConnections);
-        poolState.TrySetMaxConnecting(@event.ConnectionPoolSettings.MaxConnecting);
-    }
+    // The maximum pool size is a setting of the client, it never changes after the pool has been opened, so it is
+    // only stored the first time the pool reports it. It is published by an observable instrument because the value
+    // has to be reported on every collection interval for the alerting to keep seeing it.
+    private void Handle(ConnectionPoolOpenedEvent @event) =>
+        GetPoolState(@event.ServerId, @event.ConnectionPoolSettings.MaxConnections)
+            .TrySetMaxPoolSize(@event.ConnectionPoolSettings.MaxConnections);
 
     private void Handle(ConnectionPoolCheckingOutConnectionEvent @event)
     {
@@ -221,13 +171,14 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
     }
 
     // Background pool maintenance (e.g. warming up minPoolSize) emits ConnectionPoolAddingConnectionEvent without an
-    // OperationId and never checks out a connection, so only events tied to an OperationId are tracked as initializing
-    // a checkout, while all connection creations (foreground and background) count toward concurrent connecting.
-    private void Handle(ConnectionPoolAddingConnectionEvent @event) =>
-        GetPoolState(@event.ServerId).BeginAddingConnection(@event.OperationId);
-
-    private void Handle(ConnectionPoolAddedConnectionEvent @event) =>
-        GetPoolState(@event.ServerId).EndAddingConnection(@event.OperationId);
+    // OperationId and never checks out a connection, so only events tied to an OperationId are tracked here.
+    private void Handle(ConnectionPoolAddingConnectionEvent @event)
+    {
+        if (@event.OperationId is { } operationId)
+        {
+            GetPoolState(@event.ServerId).MarkInitializingConnection(operationId);
+        }
+    }
 
     private void Handle(ConnectionPoolCheckedOutConnectionEvent @event)
     {
@@ -236,12 +187,6 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         var connectionsInUse = poolState.Acquire();
         poolState.TryEndCheckout();
         var isInitializing = @event.OperationId is { } operationId && poolState.TryConsumeInitializingConnection(operationId);
-
-        if (!isInitializing)
-        {
-            poolState.TryAcquireAvailableConnection();
-        }
-
         var maxPoolSize = poolState.MaxPoolSize;
 
         poolState.TrackPeakConnectionsInUse();
@@ -255,22 +200,14 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         Report(@event.Duration, connectionsInUse, maxPoolSize, isInitializing, failureReason: null);
     }
 
-    private void Handle(ConnectionPoolCheckedInConnectionEvent @event)
-    {
-        var poolState = GetPoolState(@event.ConnectionId.ServerId);
-        poolState.TryRelease();
-        poolState.ReleaseAvailableConnection();
-    }
-
-    private void Handle(ConnectionPoolRemovingConnectionEvent @event) =>
-        GetPoolState(@event.ServerId).TryRemoveAvailableConnection();
+    private void Handle(ConnectionPoolCheckedInConnectionEvent @event) =>
+        GetPoolState(@event.ConnectionId.ServerId).TryRelease();
 
     private void Handle(ConnectionPoolCheckingOutConnectionFailedEvent @event)
     {
         var poolState = GetPoolState(@event.ServerId);
         poolState.RecordRequest();
         poolState.TryEndCheckout();
-        poolState.EndConnectingOnCheckoutFailed(@event.OperationId);
         var isInitializing = @event.OperationId is { } operationId && poolState.TryConsumeInitializingConnection(operationId);
         var failureReason = @event.Reason.ToString();
         var connectionsInUse = poolState.ConnectionsInUse;
@@ -279,12 +216,6 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         RecordWaitTime(poolState, @event.Duration, isInitializing, failureReason);
         Report(@event.Duration, connectionsInUse, maxPoolSize, isInitializing, failureReason);
     }
-
-    private void Handle(ConnectionOpeningFailedEvent @event) =>
-        GetPoolState(@event.ServerId).FailOpeningConnection(@event.OperationId);
-
-    private void Handle(ConnectionPoolClosedEvent @event) =>
-        GetPoolState(@event.ServerId).Close();
 
     private PoolState GetPoolState(ServerId serverId, int initialMaxPoolSize = 0) =>
         _poolStates.GetOrAdd(
@@ -299,14 +230,6 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         _poolStates.Values.Select(poolState =>
             new Measurement<int>(poolState.ExchangePeakConnectionsInUse(), in poolState.GetTags()));
 
-    private IEnumerable<Measurement<int>> ObserveAvailableConnections() =>
-        _poolStates.Values.Select(poolState =>
-            new Measurement<int>(poolState.AvailableConnections, in poolState.GetTags()));
-
-    private IEnumerable<Measurement<int>> ObserveConnectingConnections() =>
-        _poolStates.Values.Select(poolState =>
-            new Measurement<int>(poolState.ExchangePeakConnecting(), in poolState.GetTags()));
-
     private IEnumerable<Measurement<int>> ObservePendingRequests() =>
         _poolStates.Values.Select(poolState =>
             new Measurement<int>(poolState.ExchangePeakPendingRequests(), in poolState.GetTags()));
@@ -315,11 +238,6 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         _poolStates.Values
             .Where(poolState => poolState.MaxPoolSize > 0)
             .Select(poolState => new Measurement<int>(poolState.MaxPoolSize, in poolState.GetTags()));
-
-    private IEnumerable<Measurement<int>> ObserveMaxConnecting() =>
-        _poolStates.Values
-            .Where(poolState => poolState.MaxConnecting > 0)
-            .Select(poolState => new Measurement<int>(poolState.MaxConnecting, in poolState.GetTags()));
 
     private void RecordWaitTime(PoolState poolState, TimeSpan waited, bool isInitializing, string? failureReason)
     {
@@ -395,18 +313,12 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         private readonly TagList _busyWarmedUpTags;
         private readonly TagList _busyInitializingTags;
         private readonly ConcurrentDictionary<long, byte> _initializingOperations;
-        private readonly ConcurrentDictionary<long, byte> _connectingOperations = new();
 
         private int _initializingCount;
-        private int _connectingCount;
-        private int _backgroundConnectingCount;
         private int _connectionsInUse;
-        private int _availableConnections;
         private int _pendingRequests;
         private int _maxPoolSize;
-        private int _maxConnecting;
         private int _peakConnectionsInUse;
-        private int _peakConnecting;
         private int _peakPendingRequests;
         private long _lastRequestTimestamp;
 
@@ -499,13 +411,7 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
 
         public int MaxPoolSize => Volatile.Read(ref _maxPoolSize);
 
-        public int MaxConnecting => Volatile.Read(ref _maxConnecting);
-
         public int ConnectionsInUse => Volatile.Read(ref _connectionsInUse);
-
-        public int AvailableConnections => Volatile.Read(ref _availableConnections);
-
-        public int Connecting => Volatile.Read(ref _connectingCount);
 
         public int PendingRequests => Volatile.Read(ref _pendingRequests);
 
@@ -516,85 +422,16 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         public bool TrySetMaxPoolSize(int value) => Interlocked.CompareExchange(ref _maxPoolSize, value, 0) == 0;
 
         /// <summary>
-        /// Stores the maximum concurrent connecting limit the first time it is reported, later reports are ignored.
-        /// </summary>
-        /// <returns><c>true</c> when the maxConnecting limit was set by this call.</returns>
-        public bool TrySetMaxConnecting(int value) => Interlocked.CompareExchange(ref _maxConnecting, value, 0) == 0;
-
-        /// <summary>
         /// Remembers the moment a checkout request was received, the pool is not reported as idle until the
         /// configured inactivity window has passed since then.
         /// </summary>
         public void RecordRequest() => Volatile.Write(ref _lastRequestTimestamp, Stopwatch.GetTimestamp());
 
-        public void BeginAddingConnection(long? operationId)
+        public void MarkInitializingConnection(long operationId)
         {
-            if (operationId is { } id)
+            if (_initializingOperations.TryAdd(operationId, 0))
             {
-                if (_initializingOperations.TryAdd(id, 0))
-                {
-                    Interlocked.Increment(ref _initializingCount);
-                }
-
-                if (_connectingOperations.TryAdd(id, 0))
-                {
-                    var connecting = Interlocked.Increment(ref _connectingCount);
-                    TrackPeak(ref _peakConnecting, connecting);
-                }
-
-                return;
-            }
-
-            Interlocked.Increment(ref _backgroundConnectingCount);
-            var backgroundConnecting = Interlocked.Increment(ref _connectingCount);
-            TrackPeak(ref _peakConnecting, backgroundConnecting);
-        }
-
-        public void EndAddingConnection(long? operationId)
-        {
-            if (operationId is { } id)
-            {
-                if (_connectingOperations.TryRemove(id, out _))
-                {
-                    TryDecrement(ref _connectingCount);
-
-                    // This connection was created for an in-flight checkout and will immediately emit
-                    // ConnectionPoolCheckedOutConnectionEvent rather than entering the available pool.
-                    return;
-                }
-            }
-            else if (TryDecrement(ref _backgroundConnectingCount))
-            {
-                TryDecrement(ref _connectingCount);
-            }
-
-            // Background warmup (e.g. minPoolSize) or an untracked add places the connection into the available pool.
-            Interlocked.Increment(ref _availableConnections);
-        }
-
-        public void FailOpeningConnection(long? operationId)
-        {
-            if (operationId is { } id)
-            {
-                if (_connectingOperations.TryRemove(id, out _))
-                {
-                    TryDecrement(ref _connectingCount);
-                }
-
-                return;
-            }
-
-            if (TryDecrement(ref _backgroundConnectingCount))
-            {
-                TryDecrement(ref _connectingCount);
-            }
-        }
-
-        public void EndConnectingOnCheckoutFailed(long? operationId)
-        {
-            if (operationId is { } id && _connectingOperations.TryRemove(id, out _))
-            {
-                TryDecrement(ref _connectingCount);
+                Interlocked.Increment(ref _initializingCount);
             }
         }
 
@@ -615,12 +452,6 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         }
 
         public int Acquire() => Interlocked.Increment(ref _connectionsInUse);
-
-        public bool TryAcquireAvailableConnection() => TryDecrement(ref _availableConnections);
-
-        public void ReleaseAvailableConnection() => Interlocked.Increment(ref _availableConnections);
-
-        public bool TryRemoveAvailableConnection() => TryDecrement(ref _availableConnections);
 
         public void BeginCheckout() => Interlocked.Increment(ref _pendingRequests);
 
@@ -645,28 +476,10 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         public int ExchangePeakConnectionsInUse() => Interlocked.Exchange(ref _peakConnectionsInUse, ConnectionsInUse);
 
         /// <summary>
-        /// Reads the highest number of connections that were being established concurrently since the previous
-        /// collection and starts the next interval at the number of connections being established right now.
-        /// </summary>
-        public int ExchangePeakConnecting() => Interlocked.Exchange(ref _peakConnecting, Connecting);
-
-        /// <summary>
         /// Reads the highest number of requests that were waiting for a connection since the previous collection and
         /// starts the next interval at the number of requests that is waiting right now.
         /// </summary>
         public int ExchangePeakPendingRequests() => Interlocked.Exchange(ref _peakPendingRequests, PendingRequests);
-
-        public void Close()
-        {
-            Volatile.Write(ref _connectionsInUse, 0);
-            Volatile.Write(ref _availableConnections, 0);
-            Volatile.Write(ref _connectingCount, 0);
-            Volatile.Write(ref _backgroundConnectingCount, 0);
-            Volatile.Write(ref _pendingRequests, 0);
-            Volatile.Write(ref _initializingCount, 0);
-            _initializingOperations.Clear();
-            _connectingOperations.Clear();
-        }
 
         private static TagList AppendConnectionState(TagList baseTags, string connectionState)
         {

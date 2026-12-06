@@ -150,11 +150,8 @@ builder.Services.Configure<MongoConnectionTracingOptions>(
 - **Meter**: `Mongo.Connection.Telemetry`
 - **Instruments**:
   - `db.client.connection.count` (*ObservableGauge*): Highest number of connections in use since the previous collection.
-  - `db.client.connection.available` (*ObservableGauge*): Number of warmed-up connections currently available in the pool.
-  - `db.client.connection.connecting` (*ObservableGauge*): Highest number of connections being established concurrently since the previous collection.
   - `db.client.connection.wait_queue` (*ObservableGauge*): Highest number of requests waiting for a connection since the previous collection.
-  - `db.client.connection.max` (*ObservableGauge*): Maximum configured pool size.
-  - `db.client.connection.max_connecting` (*ObservableGauge*): Maximum number of connections the pool may establish concurrently (`maxConnecting`).
+  - `db.client.connection.max` (*ObservableUpDownCounter*): Maximum configured pool size.
   - `db.client.connection.wait_time` (*Histogram*): Time spent waiting to obtain a connection from the pool.
 - **Tags** (on every measurement):
   - `db.client.connection.name`: Name identifying the client instance.

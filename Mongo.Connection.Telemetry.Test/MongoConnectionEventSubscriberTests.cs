@@ -678,6 +678,329 @@ public class MongoConnectionEventSubscriberTests : IDisposable
             .Should().Equal(0);
     }
 
+    [Fact]
+    public void AvailableConnectionMetricReportsWarmedUpConnectionsFromBackgroundMaintenance()
+    {
+        var measurements = new List<RecordedMeasurement>();
+        using var listener = CreateMeterListener(measurements);
+        var subscriber = CreateSubscriber(idleAfterNoRequestsInSeconds: 0);
+        Publish(subscriber, new ConnectionPoolOpenedEvent(ServerId, new ConnectionPoolSettings(maxConnections: 5, minConnections: 2)));
+
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: null));
+        Publish(subscriber, new ConnectionPoolAddedConnectionEvent(ConnectionId, TimeSpan.FromMilliseconds(10), operationId: null));
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: null));
+        Publish(subscriber, new ConnectionPoolAddedConnectionEvent(new ConnectionId(ServerId, 2), TimeSpan.FromMilliseconds(10), operationId: null));
+
+        listener.RecordObservableInstruments();
+
+        var available = AvailableConnectionMeasurements(measurements).Should().ContainSingle().Subject;
+        ((int)available.Measurement).Should().Be(2);
+        available.Tags.Should().BeEquivalentTo(Tags(idle: true));
+    }
+
+    [Fact]
+    public void AvailableConnectionMetricTracksWarmedUpCheckoutsAndCheckIns()
+    {
+        var measurements = new List<RecordedMeasurement>();
+        using var listener = CreateMeterListener(measurements);
+        var subscriber = CreateSubscriber();
+        var secondConnectionId = new ConnectionId(ServerId, 2);
+        Publish(subscriber, new ConnectionPoolOpenedEvent(ServerId, new ConnectionPoolSettings(maxConnections: 5)));
+
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: null));
+        Publish(subscriber, new ConnectionPoolAddedConnectionEvent(ConnectionId, TimeSpan.FromMilliseconds(5), operationId: null));
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: null));
+        Publish(subscriber, new ConnectionPoolAddedConnectionEvent(secondConnectionId, TimeSpan.FromMilliseconds(5), operationId: null));
+
+        Publish(subscriber, new ConnectionPoolCheckingOutConnectionEvent(ServerId, operationId: 1));
+        Publish(subscriber, new ConnectionPoolCheckedOutConnectionEvent(ConnectionId, TimeSpan.Zero, operationId: 1));
+        listener.RecordObservableInstruments();
+
+        Publish(subscriber, new ConnectionPoolCheckedInConnectionEvent(ConnectionId, TimeSpan.Zero, operationId: 1));
+        listener.RecordObservableInstruments();
+
+        AvailableConnectionMeasurements(measurements)
+            .Select(measurement => (int)measurement.Measurement)
+            .Should().Equal(1, 2);
+    }
+
+    [Fact]
+    public void AvailableConnectionMetricDoesNotSpikeWhenCheckoutCreatesANewConnection()
+    {
+        var measurements = new List<RecordedMeasurement>();
+        using var listener = CreateMeterListener(measurements);
+        var subscriber = CreateSubscriber();
+        Publish(subscriber, new ConnectionPoolOpenedEvent(ServerId, new ConnectionPoolSettings(maxConnections: 5)));
+
+        Publish(subscriber, new ConnectionPoolCheckingOutConnectionEvent(ServerId, operationId: 1));
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: 1));
+        Publish(subscriber, new ConnectionPoolAddedConnectionEvent(ConnectionId, TimeSpan.FromMilliseconds(10), operationId: 1));
+        listener.RecordObservableInstruments();
+
+        Publish(subscriber, new ConnectionPoolCheckedOutConnectionEvent(ConnectionId, TimeSpan.FromMilliseconds(10), operationId: 1));
+        listener.RecordObservableInstruments();
+
+        AvailableConnectionMeasurements(measurements)
+            .Select(measurement => (int)measurement.Measurement)
+            .Should().Equal(0, 0);
+    }
+
+    [Fact]
+    public void AvailableConnectionMetricDecreasesWhenConnectionsAreRemovedFromPool()
+    {
+        var measurements = new List<RecordedMeasurement>();
+        using var listener = CreateMeterListener(measurements);
+        var subscriber = CreateSubscriber();
+        var secondConnectionId = new ConnectionId(ServerId, 2);
+        Publish(subscriber, new ConnectionPoolOpenedEvent(ServerId, new ConnectionPoolSettings(maxConnections: 5)));
+
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: null));
+        Publish(subscriber, new ConnectionPoolAddedConnectionEvent(ConnectionId, TimeSpan.FromMilliseconds(5), operationId: null));
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: null));
+        Publish(subscriber, new ConnectionPoolAddedConnectionEvent(secondConnectionId, TimeSpan.FromMilliseconds(5), operationId: null));
+        listener.RecordObservableInstruments();
+
+        Publish(subscriber, new ConnectionPoolRemovingConnectionEvent(ConnectionId, operationId: null));
+        listener.RecordObservableInstruments();
+
+        Publish(subscriber, new ConnectionPoolRemovingConnectionEvent(secondConnectionId, operationId: null));
+        Publish(subscriber, new ConnectionPoolRemovingConnectionEvent(secondConnectionId, operationId: null));
+        listener.RecordObservableInstruments();
+
+        AvailableConnectionMeasurements(measurements)
+            .Select(measurement => (int)measurement.Measurement)
+            .Should().Equal(2, 1, 0);
+    }
+
+    [Fact]
+    public void AvailableConnectionMetricDoesNotKeepExpiredCheckedInConnection()
+    {
+        var measurements = new List<RecordedMeasurement>();
+        using var listener = CreateMeterListener(measurements);
+        var subscriber = CreateSubscriber();
+        Publish(subscriber, new ConnectionPoolOpenedEvent(ServerId, new ConnectionPoolSettings(maxConnections: 5)));
+
+        Publish(subscriber, new ConnectionPoolCheckingOutConnectionEvent(ServerId, operationId: 1));
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: 1));
+        Publish(subscriber, new ConnectionPoolAddedConnectionEvent(ConnectionId, TimeSpan.FromMilliseconds(5), operationId: 1));
+        Publish(subscriber, new ConnectionPoolCheckedOutConnectionEvent(ConnectionId, TimeSpan.FromMilliseconds(5), operationId: 1));
+
+        Publish(subscriber, new ConnectionPoolCheckedInConnectionEvent(ConnectionId, TimeSpan.Zero, operationId: 1));
+        Publish(subscriber, new ConnectionPoolRemovingConnectionEvent(ConnectionId, operationId: 1));
+        listener.RecordObservableInstruments();
+
+        AvailableConnectionMeasurements(measurements)
+            .Select(measurement => (int)measurement.Measurement)
+            .Should().Equal(0);
+    }
+
+    [Fact]
+    public void AvailableConnectionMetricIsReportedPerServer()
+    {
+        var measurements = new List<RecordedMeasurement>();
+        using var listener = CreateMeterListener(measurements);
+        var subscriber = CreateSubscriber();
+
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: null));
+        Publish(subscriber, new ConnectionPoolAddedConnectionEvent(ConnectionId, TimeSpan.FromMilliseconds(5), operationId: null));
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(OtherServerId, operationId: null));
+        Publish(subscriber, new ConnectionPoolAddedConnectionEvent(OtherConnectionId, TimeSpan.FromMilliseconds(5), operationId: null));
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(OtherServerId, operationId: null));
+        Publish(subscriber, new ConnectionPoolAddedConnectionEvent(new ConnectionId(OtherServerId, 3), TimeSpan.FromMilliseconds(5), operationId: null));
+        listener.RecordObservableInstruments();
+
+        AvailableConnectionMeasurements(measurements)
+            .Select(measurement => ((int)measurement.Measurement, measurement.Tags["db.server.connection.address"]))
+            .Should().BeEquivalentTo([(1, "localhost"), (2, "other-host")]);
+    }
+
+    [Fact]
+    public void AvailableConnectionMetricResetsToZeroWhenPoolIsClosed()
+    {
+        var measurements = new List<RecordedMeasurement>();
+        using var listener = CreateMeterListener(measurements);
+        var subscriber = CreateSubscriber();
+        Publish(subscriber, new ConnectionPoolOpenedEvent(ServerId, new ConnectionPoolSettings(maxConnections: 5)));
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: null));
+        Publish(subscriber, new ConnectionPoolAddedConnectionEvent(ConnectionId, TimeSpan.FromMilliseconds(5), operationId: null));
+
+        Publish(subscriber, new ConnectionPoolClosedEvent(ServerId));
+        listener.RecordObservableInstruments();
+
+        AvailableConnectionMeasurements(measurements)
+            .Select(measurement => (int)measurement.Measurement)
+            .Should().Equal(0);
+    }
+
+    [Fact]
+    public void ConnectingMetricReportsConcurrentConnectionEstablishments()
+    {
+        var measurements = new List<RecordedMeasurement>();
+        using var listener = CreateMeterListener(measurements);
+        var subscriber = CreateSubscriber();
+        Publish(subscriber, new ConnectionPoolOpenedEvent(ServerId, new ConnectionPoolSettings(maxConnections: 5, maxConnecting: 2)));
+
+        Publish(subscriber, new ConnectionPoolCheckingOutConnectionEvent(ServerId, operationId: 1));
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: 1));
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: null));
+        listener.RecordObservableInstruments();
+
+        var connecting = ConnectingMeasurements(measurements).Should().ContainSingle().Subject;
+        ((int)connecting.Measurement).Should().Be(2);
+        connecting.Tags.Should().BeEquivalentTo(Tags());
+    }
+
+    [Fact]
+    public void ConnectingMetricReportsAPeakThatIsAlreadyOverWhenTheMetricsAreCollected()
+    {
+        var measurements = new List<RecordedMeasurement>();
+        using var listener = CreateMeterListener(measurements);
+        var subscriber = CreateSubscriber();
+        Publish(subscriber, new ConnectionPoolOpenedEvent(ServerId, new ConnectionPoolSettings(maxConnections: 5, maxConnecting: 2)));
+
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: 1));
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: 2));
+        Publish(subscriber, new ConnectionPoolAddedConnectionEvent(ConnectionId, TimeSpan.FromMilliseconds(5), operationId: 1));
+        Publish(subscriber, new ConnectionPoolAddedConnectionEvent(new ConnectionId(ServerId, 2), TimeSpan.FromMilliseconds(5), operationId: 2));
+
+        listener.RecordObservableInstruments();
+        listener.RecordObservableInstruments();
+
+        ConnectingMeasurements(measurements)
+            .Select(measurement => (int)measurement.Measurement)
+            .Should().Equal(2, 0);
+    }
+
+    [Fact]
+    public void ConnectingMetricDecrementsWhenOpeningFailsAndDoesNotDoubleDecrementOnCheckoutFailure()
+    {
+        var measurements = new List<RecordedMeasurement>();
+        using var listener = CreateMeterListener(measurements);
+        var subscriber = CreateSubscriber();
+        var connectionSettings = new ConnectionSettings();
+        Publish(subscriber, new ConnectionPoolOpenedEvent(ServerId, new ConnectionPoolSettings(maxConnections: 5, maxConnecting: 2)));
+
+        Publish(subscriber, new ConnectionPoolCheckingOutConnectionEvent(ServerId, operationId: 1));
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: 1));
+        Publish(subscriber, new ConnectionPoolCheckingOutConnectionEvent(ServerId, operationId: 2));
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: 2));
+
+        Publish(subscriber, new ConnectionOpeningFailedEvent(ConnectionId, connectionSettings, new IOException(), operationId: 1));
+        Publish(subscriber, new ConnectionPoolCheckingOutConnectionFailedEvent(
+            ServerId,
+            new IOException(),
+            operationId: 1,
+            TimeSpan.FromMilliseconds(15),
+            ConnectionCheckOutFailedReason.ConnectionError));
+        listener.RecordObservableInstruments();
+        listener.RecordObservableInstruments();
+
+        ConnectingMeasurements(measurements)
+            .Select(measurement => (int)measurement.Measurement)
+            .Should().Equal(2, 1);
+    }
+
+    [Fact]
+    public void ConnectingMetricDecrementsWhenBackgroundWarmupOpeningFails()
+    {
+        var measurements = new List<RecordedMeasurement>();
+        using var listener = CreateMeterListener(measurements);
+        var subscriber = CreateSubscriber();
+        var connectionSettings = new ConnectionSettings();
+        Publish(subscriber, new ConnectionPoolOpenedEvent(ServerId, new ConnectionPoolSettings(maxConnections: 5, maxConnecting: 2)));
+
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: null));
+        Publish(subscriber, new ConnectionOpeningFailedEvent(ConnectionId, connectionSettings, new IOException(), operationId: null));
+        listener.RecordObservableInstruments();
+        listener.RecordObservableInstruments();
+
+        ConnectingMeasurements(measurements)
+            .Select(measurement => (int)measurement.Measurement)
+            .Should().Equal(1, 0);
+    }
+
+    [Fact]
+    public void ConnectingMetricDecrementsWhenCheckoutFailsAfterAddingWithoutOpeningFailedEvent()
+    {
+        var measurements = new List<RecordedMeasurement>();
+        using var listener = CreateMeterListener(measurements);
+        var subscriber = CreateSubscriber();
+        Publish(subscriber, new ConnectionPoolOpenedEvent(ServerId, new ConnectionPoolSettings(maxConnections: 5, maxConnecting: 2)));
+
+        Publish(subscriber, new ConnectionPoolCheckingOutConnectionEvent(ServerId, operationId: 1));
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: 1));
+        Publish(subscriber, new ConnectionPoolCheckingOutConnectionFailedEvent(
+            ServerId,
+            new OperationCanceledException(),
+            operationId: 1,
+            TimeSpan.FromMilliseconds(5),
+            ConnectionCheckOutFailedReason.ConnectionError));
+        listener.RecordObservableInstruments();
+        listener.RecordObservableInstruments();
+
+        ConnectingMeasurements(measurements)
+            .Select(measurement => (int)measurement.Measurement)
+            .Should().Equal(1, 0);
+    }
+
+    [Fact]
+    public void CheckoutFailureBeforeAddingDoesNotChangeConnectingMetric()
+    {
+        var measurements = new List<RecordedMeasurement>();
+        using var listener = CreateMeterListener(measurements);
+        var subscriber = CreateSubscriber();
+        Publish(subscriber, new ConnectionPoolOpenedEvent(ServerId, new ConnectionPoolSettings(maxConnections: 5, maxConnecting: 2)));
+
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: 1));
+        Publish(subscriber, new ConnectionPoolCheckingOutConnectionEvent(ServerId, operationId: 2));
+        Publish(subscriber, new ConnectionPoolCheckingOutConnectionFailedEvent(
+            ServerId,
+            new TimeoutException(),
+            operationId: 2,
+            TimeSpan.FromMilliseconds(25),
+            ConnectionCheckOutFailedReason.Timeout));
+        listener.RecordObservableInstruments();
+
+        ConnectingMeasurements(measurements)
+            .Select(measurement => (int)measurement.Measurement)
+            .Should().Equal(1);
+    }
+
+    [Fact]
+    public void ConnectingMetricNeverBecomesNegativeAndIsReportedPerServer()
+    {
+        var measurements = new List<RecordedMeasurement>();
+        using var listener = CreateMeterListener(measurements);
+        var subscriber = CreateSubscriber();
+        var connectionSettings = new ConnectionSettings();
+
+        Publish(subscriber, new ConnectionPoolAddedConnectionEvent(ConnectionId, TimeSpan.Zero, operationId: 1));
+        Publish(subscriber, new ConnectionOpeningFailedEvent(ConnectionId, connectionSettings, new IOException(), operationId: null));
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(OtherServerId, operationId: 2));
+        listener.RecordObservableInstruments();
+
+        ConnectingMeasurements(measurements)
+            .Select(measurement => ((int)measurement.Measurement, measurement.Tags["db.server.connection.address"]))
+            .Should().BeEquivalentTo([(0, "localhost"), (1, "other-host")]);
+    }
+
+    [Fact]
+    public void MaxConnectingMetricIsReportedOnEveryCollectionAndKeepsFirstReport()
+    {
+        var measurements = new List<RecordedMeasurement>();
+        using var listener = CreateMeterListener(measurements);
+        var subscriber = CreateSubscriber();
+
+        Publish(subscriber, new ConnectionPoolOpenedEvent(ServerId, new ConnectionPoolSettings(maxConnections: 10, maxConnecting: 4)));
+        Publish(subscriber, new ConnectionPoolOpenedEvent(ServerId, new ConnectionPoolSettings(maxConnections: 12, maxConnecting: 6)));
+        listener.RecordObservableInstruments();
+        listener.RecordObservableInstruments();
+
+        MaxConnectingMeasurements(measurements)
+            .Select(measurement => (int)measurement.Measurement)
+            .Should().Equal(4, 4);
+    }
+
     private static List<RecordedMeasurement> WaitTimeMeasurements(List<RecordedMeasurement> measurements) =>
         measurements
             .Where(measurement => measurement.InstrumentName == "db.client.connection.wait_time")
@@ -687,6 +1010,18 @@ public class MongoConnectionEventSubscriberTests : IDisposable
         measurements
             .Where(measurement =>
                 measurement.OfTheSubscriberOfTheTest && measurement.InstrumentName == "db.client.connection.count")
+            .ToList();
+
+    private static List<RecordedMeasurement> AvailableConnectionMeasurements(List<RecordedMeasurement> measurements) =>
+        measurements
+            .Where(measurement =>
+                measurement.OfTheSubscriberOfTheTest && measurement.InstrumentName == "db.client.connection.available")
+            .ToList();
+
+    private static List<RecordedMeasurement> ConnectingMeasurements(List<RecordedMeasurement> measurements) =>
+        measurements
+            .Where(measurement =>
+                measurement.OfTheSubscriberOfTheTest && measurement.InstrumentName == "db.client.connection.connecting")
             .ToList();
 
     private static List<RecordedMeasurement> PendingRequestMeasurements(List<RecordedMeasurement> measurements) =>
@@ -699,6 +1034,12 @@ public class MongoConnectionEventSubscriberTests : IDisposable
         measurements
             .Where(measurement =>
                 measurement.OfTheSubscriberOfTheTest && measurement.InstrumentName == "db.client.connection.max")
+            .ToList();
+
+    private static List<RecordedMeasurement> MaxConnectingMeasurements(List<RecordedMeasurement> measurements) =>
+        measurements
+            .Where(measurement =>
+                measurement.OfTheSubscriberOfTheTest && measurement.InstrumentName == "db.client.connection.max_connecting")
             .ToList();
 
     private static Dictionary<string, object?> Tags(string name = Name, bool idle = false) =>

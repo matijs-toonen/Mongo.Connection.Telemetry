@@ -735,10 +735,11 @@ public class MongoConnectionEventSubscriberTests : IDisposable
 
         Publish(subscriber, new ConnectionPoolCheckedInConnectionEvent(ConnectionId, TimeSpan.Zero, operationId: 1));
         listener.RecordObservableInstruments();
+        listener.RecordObservableInstruments();
 
         AvailableConnectionMeasurements(measurements)
             .Select(measurement => (int)measurement.Measurement)
-            .Should().Equal(1, 2);
+            .Should().Equal(1, 1, 2);
     }
 
     [Fact]
@@ -847,6 +848,64 @@ public class MongoConnectionEventSubscriberTests : IDisposable
         AvailableConnectionMeasurements(measurements)
             .Select(measurement => (int)measurement.Measurement)
             .Should().Equal(0);
+    }
+
+    [Fact]
+    public void AvailableConnectionMetricReportsALeastThatIsAlreadyOverWhenTheMetricsAreCollected()
+    {
+        var measurements = new List<RecordedMeasurement>();
+        using var listener = CreateMeterListener(measurements);
+        var subscriber = CreateSubscriber();
+        Publish(subscriber, new ConnectionPoolOpenedEvent(ServerId, new ConnectionPoolSettings(maxConnections: 3)));
+
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: null));
+        Publish(subscriber, new ConnectionPoolAddedConnectionEvent(ConnectionId, TimeSpan.FromMilliseconds(5), operationId: null));
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: null));
+        Publish(subscriber, new ConnectionPoolAddedConnectionEvent(new ConnectionId(ServerId, 2), TimeSpan.FromMilliseconds(5), operationId: null));
+        Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: null));
+        Publish(subscriber, new ConnectionPoolAddedConnectionEvent(new ConnectionId(ServerId, 3), TimeSpan.FromMilliseconds(5), operationId: null));
+
+        Publish(subscriber, new ConnectionPoolCheckedOutConnectionEvent(ConnectionId, TimeSpan.Zero, 1));
+        Publish(subscriber, new ConnectionPoolCheckedOutConnectionEvent(new ConnectionId(ServerId, 2), TimeSpan.Zero, 2));
+        Publish(subscriber, new ConnectionPoolCheckedOutConnectionEvent(new ConnectionId(ServerId, 3), TimeSpan.Zero, 3));
+
+        Publish(subscriber, new ConnectionPoolCheckedInConnectionEvent(ConnectionId, TimeSpan.Zero, 1));
+        Publish(subscriber, new ConnectionPoolCheckedInConnectionEvent(new ConnectionId(ServerId, 2), TimeSpan.Zero, 2));
+
+        listener.RecordObservableInstruments();
+
+        AvailableConnectionMeasurements(measurements)
+            .Select(measurement => (int)measurement.Measurement)
+            .Should().Equal(0);
+
+        ConnectionCountMeasurements(measurements)
+            .Select(measurement => (int)measurement.Measurement)
+            .Should().Equal(3);
+    }
+
+    [Fact]
+    public void AvailableConnectionMetricDoesNotCountConnectionsCurrentlyInUse()
+    {
+        var measurements = new List<RecordedMeasurement>();
+        using var listener = CreateMeterListener(measurements);
+        var subscriber = CreateSubscriber();
+        Publish(subscriber, new ConnectionPoolOpenedEvent(ServerId, new ConnectionPoolSettings(maxConnections: 30)));
+
+        for (var i = 1; i <= 30; i++)
+        {
+            var connId = new ConnectionId(ServerId, i);
+            Publish(subscriber, new ConnectionPoolAddingConnectionEvent(ServerId, operationId: null));
+            Publish(subscriber, new ConnectionPoolAddedConnectionEvent(connId, TimeSpan.FromMilliseconds(1), operationId: null));
+            Publish(subscriber, new ConnectionPoolCheckedOutConnectionEvent(connId, TimeSpan.Zero, i));
+        }
+
+        listener.RecordObservableInstruments();
+
+        var available = AvailableConnectionMeasurements(measurements).Should().ContainSingle().Subject;
+        ((int)available.Measurement).Should().Be(0);
+
+        var inUse = ConnectionCountMeasurements(measurements).Should().ContainSingle().Subject;
+        ((int)inUse.Measurement).Should().Be(30);
     }
 
     [Fact]

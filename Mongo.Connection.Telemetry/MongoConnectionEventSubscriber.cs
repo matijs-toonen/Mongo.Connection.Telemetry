@@ -107,7 +107,7 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
             "db.client.connection.available",
             ObserveAvailableConnections,
             "{connection}",
-            "Number of warmed-up connections currently available in the pool.");
+            "Lowest number of warmed-up connections available since the previous collection.");
         _ = Meter.CreateObservableGauge(
             "db.client.connection.connecting",
             ObserveConnectingConnections,
@@ -248,6 +248,7 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         var maxPoolSize = poolState.MaxPoolSize;
 
         poolState.TrackPeakConnectionsInUse();
+        poolState.TrackLeastAvailableConnections();
         RecordWaitTime(poolState, @event.Duration, isInitializing, failureReason: null);
 
         if (@event.Duration < _slowCheckoutThreshold)
@@ -304,7 +305,7 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
 
     private IEnumerable<Measurement<int>> ObserveAvailableConnections() =>
         _poolStates.Values.Select(poolState =>
-            new Measurement<int>(poolState.AvailableConnections, in poolState.GetTags()));
+            new Measurement<int>(poolState.ExchangeLeastAvailableConnections(), in poolState.GetTags()));
 
     private IEnumerable<Measurement<int>> ObserveConnectingConnections() =>
         _poolStates.Values.Select(poolState =>
@@ -419,6 +420,7 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         private int _maxPoolSize;
         private int _maxConnecting;
         private int _peakConnectionsInUse;
+        private int _leastAvailableConnections = int.MaxValue;
         private int _peakConnecting;
         private int _peakPendingRequests;
         private long _lastRequestTimestamp;
@@ -516,7 +518,10 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
 
         public int ConnectionsInUse => Volatile.Read(ref _connectionsInUse);
 
-        public int AvailableConnections => Volatile.Read(ref _availableConnections);
+        public int AvailableConnections =>
+            _maxPoolSize > 0
+                ? Math.Min(Volatile.Read(ref _availableConnections), Math.Max(0, _maxPoolSize - ConnectionsInUse))
+                : Volatile.Read(ref _availableConnections);
 
         public int Connecting => Volatile.Read(ref _connectingCount);
 
@@ -629,11 +634,31 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
 
         public int Acquire() => Interlocked.Increment(ref _connectionsInUse);
 
-        public bool TryAcquireAvailableConnection() => TryDecrement(ref _availableConnections);
+        public bool TryAcquireAvailableConnection()
+        {
+            if (TryDecrement(ref _availableConnections))
+            {
+                TrackLeastAvailableConnections();
+                return true;
+            }
+
+            TrackLeast(ref _leastAvailableConnections, 0);
+            return false;
+        }
 
         public void ReleaseAvailableConnection() => Interlocked.Increment(ref _availableConnections);
 
-        public bool TryRemoveAvailableConnection() => TryDecrement(ref _availableConnections);
+        public bool TryRemoveAvailableConnection()
+        {
+            if (TryDecrement(ref _availableConnections))
+            {
+                TrackLeastAvailableConnections();
+                return true;
+            }
+
+            TrackLeast(ref _leastAvailableConnections, 0);
+            return false;
+        }
 
         public void BeginCheckout() => Interlocked.Increment(ref _pendingRequests);
 
@@ -649,6 +674,8 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
 
         public void TrackPeakConnectionsInUse() => TrackPeak(ref _peakConnectionsInUse, ConnectionsInUse);
 
+        public void TrackLeastAvailableConnections() => TrackLeast(ref _leastAvailableConnections, AvailableConnections);
+
         public void TrackPeakPendingRequests() => TrackPeak(ref _peakPendingRequests, PendingRequests);
 
         /// <summary>
@@ -656,6 +683,17 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         /// next interval at the number of connections that is in use right now.
         /// </summary>
         public int ExchangePeakConnectionsInUse() => Interlocked.Exchange(ref _peakConnectionsInUse, ConnectionsInUse);
+
+        /// <summary>
+        /// Reads the lowest number of warmed-up connections available since the previous collection and starts the
+        /// next interval at the number of available connections right now.
+        /// </summary>
+        public int ExchangeLeastAvailableConnections()
+        {
+            var current = AvailableConnections;
+            var least = Interlocked.Exchange(ref _leastAvailableConnections, current);
+            return least == int.MaxValue ? current : Math.Min(least, current);
+        }
 
         /// <summary>
         /// Reads the highest number of connections that were being established concurrently since the previous
@@ -673,6 +711,7 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         {
             Volatile.Write(ref _connectionsInUse, 0);
             Volatile.Write(ref _availableConnections, 0);
+            Volatile.Write(ref _leastAvailableConnections, 0);
             Volatile.Write(ref _connectingCount, 0);
             Volatile.Write(ref _backgroundConnectingCount, 0);
             Volatile.Write(ref _pendingRequests, 0);
@@ -714,6 +753,23 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
                 }
 
                 currentPeak = current;
+            }
+        }
+
+        private static void TrackLeast(ref int least, int value)
+        {
+            var currentLeast = Volatile.Read(ref least);
+
+            while (value < currentLeast)
+            {
+                var current = Interlocked.CompareExchange(ref least, value, currentLeast);
+
+                if (current == currentLeast)
+                {
+                    return;
+                }
+
+                currentLeast = current;
             }
         }
 

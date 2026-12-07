@@ -23,7 +23,7 @@ public class MongoConnectionEventSubscriberTests : IDisposable
     private static readonly ClusterId ClusterId = new();
     private static readonly ServerId ServerId = new(ClusterId, new DnsEndPoint("localhost", 27017));
     private static readonly ServerId OtherServerId = new(ClusterId, new DnsEndPoint("other-host", 27018));
-    private static readonly ConnectionId ConnectionId = new(ServerId, 1);
+    private static readonly ConnectionId ConnectionId = new ConnectionId(ServerId, 1).WithServerValue(42);
     private static readonly ConnectionId OtherConnectionId = new(OtherServerId, 2);
 
     private readonly List<Activity> _recordedActivities = [];
@@ -69,15 +69,32 @@ public class MongoConnectionEventSubscriberTests : IDisposable
         var activity = _recordedActivities.Should().ContainSingle().Subject;
         activity.Duration.Should().Be(TimeSpan.FromMilliseconds(500));
         activity.Status.Should().Be(ActivityStatusCode.Unset);
+        activity.GetTagItem("db.client.connection.id").Should().Be(ConnectionId.LongLocalValue);
+        activity.GetTagItem("db.server.connection.id").Should().Be(ConnectionId.LongServerValue);
         activity.GetTagItem("db.client.connection.wait_time_ms").Should().Be(500d);
         activity.GetTagItem("db.client.connection.count").Should().Be(1);
         activity.GetTagItem("db.client.connection.max").Should().Be(MaxSize);
         activity.GetTagItem("db.client.connection.checkout.connection_state").Should().Be("warmed_up");
         activity.TagObjects.Select(tag => tag.Key).Should().BeEquivalentTo(
+            "db.client.connection.id",
+            "db.server.connection.id",
             "db.client.connection.wait_time_ms",
             "db.client.connection.count",
             "db.client.connection.max",
             "db.client.connection.checkout.connection_state");
+    }
+
+    [Fact]
+    public void Checkout_ThatWaited_ReportsConnectionIdOfTheCheckedOutConnection()
+    {
+        var subscriber = CreateSubscriber();
+        Publish(subscriber, new ConnectionPoolOpenedEvent(OtherServerId, new ConnectionPoolSettings(maxConnections: MaxSize)));
+
+        Publish(subscriber, new ConnectionPoolCheckedOutConnectionEvent(OtherConnectionId, TimeSpan.FromMilliseconds(500), 1));
+
+        var activity = _recordedActivities.Should().ContainSingle().Subject;
+        activity.GetTagItem("db.client.connection.id").Should().Be(OtherConnectionId.LongLocalValue);
+        activity.GetTagItem("db.server.connection.id").Should().BeNull();
     }
 
     [Fact]
@@ -1009,7 +1026,7 @@ public class MongoConnectionEventSubscriberTests : IDisposable
     private static List<RecordedMeasurement> ConnectionCountMeasurements(List<RecordedMeasurement> measurements) =>
         measurements
             .Where(measurement =>
-                measurement.OfTheSubscriberOfTheTest && measurement.InstrumentName == "db.client.connection.count")
+                measurement.OfTheSubscriberOfTheTest && measurement.InstrumentName == "db.client.connection.in_use_count")
             .ToList();
 
     private static List<RecordedMeasurement> AvailableConnectionMeasurements(List<RecordedMeasurement> measurements) =>

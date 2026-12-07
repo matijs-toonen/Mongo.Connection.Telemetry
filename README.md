@@ -140,6 +140,8 @@ builder.Services.Configure<MongoConnectionTracingOptions>(
 - **ActivitySource**: `Mongo.Connection.Telemetry`
 - **Activity Name**: `MongoDb connection received from pool`
 - **Tags**:
+  - `db.client.connection.id`: Driver local connection identifier (`LocalValue` / `LongLocalValue`).
+  - `db.server.connection.id`: MongoDB server connection identifier (`ServerValue` / `LongServerValue`), when available.
   - `db.client.connection.wait_time_ms`: Wait time in milliseconds.
   - `db.client.connection.count`: Number of connections in use.
   - `db.client.connection.max`: Maximum connection pool size.
@@ -149,7 +151,7 @@ builder.Services.Configure<MongoConnectionTracingOptions>(
 ### Metrics
 - **Meter**: `Mongo.Connection.Telemetry`
 - **Instruments**:
-  - `db.client.connection.count` (*ObservableGauge*): Highest number of connections in use since the previous collection.
+  - `db.client.connection.in_use_count` (*ObservableGauge*): Highest number of connections in use since the previous collection.
   - `db.client.connection.available` (*ObservableGauge*): Number of warmed-up connections currently available in the pool.
   - `db.client.connection.connecting` (*ObservableGauge*): Highest number of connections being established concurrently since the previous collection.
   - `db.client.connection.wait_queue` (*ObservableGauge*): Highest number of requests waiting for a connection since the previous collection.

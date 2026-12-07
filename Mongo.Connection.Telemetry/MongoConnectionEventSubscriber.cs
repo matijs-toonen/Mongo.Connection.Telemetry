@@ -4,6 +4,7 @@ using System.Diagnostics.Metrics;
 using System.Net;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging;
+using MongoDB.Driver.Core.Connections;
 using MongoDB.Driver.Core.Events;
 using MongoDB.Driver.Core.Servers;
 
@@ -37,6 +38,8 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
     private const string CheckoutActivityName = "MongoDb connection received from pool";
     private const string IdleTagName = "db.client.connection.pool.idle";
     private const string ConnectionStateTagName = "db.client.connection.checkout.connection_state";
+    private const string ClientConnectionIdTagName = "db.client.connection.id";
+    private const string ServerConnectionIdTagName = "db.server.connection.id";
     private const string InitializingConnectionState = "initializing";
     private const string WarmedUpConnectionState = "warmed_up";
 
@@ -96,7 +99,7 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         // measurements are not. Instrument level tags are not used for this, the OpenTelemetry SDK drops them
         // because the specification does not support them yet.
         _ = Meter.CreateObservableGauge(
-            "db.client.connection.count",
+            "db.client.connection.in_use_count",
             ObserveConnectionsInUse,
             "{connection}",
             "Highest number of connections in use since the previous collection.");
@@ -252,7 +255,7 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
             return;
         }
 
-        Report(@event.Duration, connectionsInUse, maxPoolSize, isInitializing, failureReason: null);
+        Report(@event.Duration, connectionsInUse, maxPoolSize, isInitializing, failureReason: null, @event.ConnectionId);
     }
 
     private void Handle(ConnectionPoolCheckedInConnectionEvent @event)
@@ -277,7 +280,7 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         var maxPoolSize = poolState.MaxPoolSize;
 
         RecordWaitTime(poolState, @event.Duration, isInitializing, failureReason);
-        Report(@event.Duration, connectionsInUse, maxPoolSize, isInitializing, failureReason);
+        Report(@event.Duration, connectionsInUse, maxPoolSize, isInitializing, failureReason, connectionId: null);
     }
 
     private void Handle(ConnectionOpeningFailedEvent @event) =>
@@ -334,11 +337,11 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         _connectionWaitTime.Record(waited.TotalMilliseconds, in tags);
     }
 
-    private void Report(TimeSpan waited, int connectionsInUse, int maxPoolSize, bool isInitializing, string? failureReason)
+    private void Report(TimeSpan waited, int connectionsInUse, int maxPoolSize, bool isInitializing, string? failureReason, ConnectionId? connectionId)
     {
         var exhausted = maxPoolSize > 0 && connectionsInUse >= maxPoolSize;
 
-        AddSpan(waited, connectionsInUse, maxPoolSize, isInitializing, failureReason);
+        AddSpan(waited, connectionsInUse, maxPoolSize, isInitializing, failureReason, connectionId);
 
         if (failureReason is not null)
         {
@@ -350,7 +353,7 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         }
     }
 
-    private static void AddSpan(TimeSpan waited, int connectionsInUse, int maxPoolSize, bool isInitializing, string? failureReason)
+    private static void AddSpan(TimeSpan waited, int connectionsInUse, int maxPoolSize, bool isInitializing, string? failureReason, ConnectionId? connectionId)
     {
         var endTime = DateTimeOffset.UtcNow;
 
@@ -370,6 +373,16 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         activity.SetTag("db.client.connection.count", connectionsInUse);
         activity.SetTag("db.client.connection.max", maxPoolSize);
         activity.SetTag(ConnectionStateTagName, isInitializing ? InitializingConnectionState : WarmedUpConnectionState);
+
+        if (connectionId is not null)
+        {
+            activity.SetTag(ClientConnectionIdTagName, connectionId.LongLocalValue);
+
+            if (connectionId.LongServerValue is { } serverValue)
+            {
+                activity.SetTag(ServerConnectionIdTagName, serverValue);
+            }
+        }
 
         if (failureReason is not null)
         {

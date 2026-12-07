@@ -143,7 +143,7 @@ builder.Services.Configure<MongoConnectionTracingOptions>(
   - `db.client.connection.id`: Driver local connection identifier (`LocalValue` / `LongLocalValue`).
   - `db.server.connection.id`: MongoDB server connection identifier (`ServerValue` / `LongServerValue`), when available.
   - `db.client.connection.wait_time_ms`: Wait time in milliseconds.
-  - `db.client.connection.count`: Number of connections in use.
+  - `db.client.connection.in_use`: Number of connections currently in use.
   - `db.client.connection.max`: Maximum connection pool size.
   - `db.client.connection.checkout.connection_state`: Whether the checkout initialized a new connection (`initializing`) or used a warmed up connection (`warmed_up`).
   - `db.client.connection.checkout.failure_reason`: Reason for checkout failure (when failed).

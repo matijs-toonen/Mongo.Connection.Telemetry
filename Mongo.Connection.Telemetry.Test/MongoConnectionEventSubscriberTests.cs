@@ -1026,7 +1026,7 @@ public class MongoConnectionEventSubscriberTests : IDisposable
     private static List<RecordedMeasurement> ConnectionCountMeasurements(List<RecordedMeasurement> measurements) =>
         measurements
             .Where(measurement =>
-                measurement.OfTheSubscriberOfTheTest && measurement.InstrumentName == "db.client.connection.in_use_count")
+                measurement.OfTheSubscriberOfTheTest && measurement.InstrumentName == "db.client.connection.in_use")
             .ToList();
 
     private static List<RecordedMeasurement> AvailableConnectionMeasurements(List<RecordedMeasurement> measurements) =>

@@ -99,7 +99,7 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         // measurements are not. Instrument level tags are not used for this, the OpenTelemetry SDK drops them
         // because the specification does not support them yet.
         _ = Meter.CreateObservableGauge(
-            "db.client.connection.in_use_count",
+            "db.client.connection.in_use",
             ObserveConnectionsInUse,
             "{connection}",
             "Highest number of connections in use since the previous collection.");

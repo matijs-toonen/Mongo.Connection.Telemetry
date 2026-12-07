@@ -370,7 +370,7 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         }
 
         activity.SetTag("db.client.connection.wait_time_ms", waited.TotalMilliseconds);
-        activity.SetTag("db.client.connection.count", connectionsInUse);
+        activity.SetTag("db.client.connection.in_use", connectionsInUse);
         activity.SetTag("db.client.connection.max", maxPoolSize);
         activity.SetTag(ConnectionStateTagName, isInitializing ? InitializingConnectionState : WarmedUpConnectionState);
 

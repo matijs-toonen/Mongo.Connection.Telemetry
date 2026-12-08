@@ -70,7 +70,7 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
     /// <param name="connectionInstanceName">Unique name identifying the client belongs to, used in the log messages and metric tags to identify the source of the metric.</param>
     /// <param name="options">Settings for the tracing and metrics.</param>
     /// <param name="logger">Logger used to report failed checkouts.</param>
-    public MongoConnectionEventSubscriber(string connectionInstanceName, MongoConnectionTracingOptions options, ILogger logger)
+    public MongoConnectionEventSubscriber(string connectionInstanceName, MongoConnectionTelemetryOptions options, ILogger logger)
     {
         _connectionInstanceName = connectionInstanceName;
         _logger = logger;
@@ -99,12 +99,12 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         // measurements are not. Instrument level tags are not used for this, the OpenTelemetry SDK drops them
         // because the specification does not support them yet.
         _ = Meter.CreateObservableGauge(
-            "db.client.connection.in_use",
+            "db.client.connection.pool.in_use",
             ObserveConnectionsInUse,
             "{connection}",
             "Highest number of connections in use since the previous collection.");
         _ = Meter.CreateObservableGauge(
-            "db.client.connection.available",
+            "db.client.connection.pool.available",
             ObserveAvailableConnections,
             "{connection}",
             "Lowest number of warmed-up connections available since the previous collection.");
@@ -119,7 +119,7 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
             "{request}",
             "Highest number of requests waiting for a connection since the previous collection.");
         _ = Meter.CreateObservableGauge(
-            "db.client.connection.max",
+            "db.client.connection.pool.max",
             ObserveMaxConnections,
             "{connection}",
             "Maximum number of connections in the pool.");
@@ -371,8 +371,8 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         }
 
         activity.SetTag("db.client.connection.wait_time_ms", waited.TotalMilliseconds);
-        activity.SetTag("db.client.connection.in_use", connectionsInUse);
-        activity.SetTag("db.client.connection.max", maxPoolSize);
+        activity.SetTag("db.client.connection.pool.in_use", connectionsInUse);
+        activity.SetTag("db.client.connection.pool.max", maxPoolSize);
         activity.SetTag(ConnectionStateTagName, isInitializing ? InitializingConnectionState : WarmedUpConnectionState);
 
         if (connectionId is not null)

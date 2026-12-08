@@ -72,15 +72,15 @@ public class MongoConnectionEventSubscriberTests : IDisposable
         activity.GetTagItem("db.client.connection.id").Should().Be(ConnectionId.LongLocalValue);
         activity.GetTagItem("db.server.connection.id").Should().Be(ConnectionId.LongServerValue);
         activity.GetTagItem("db.client.connection.wait_time_ms").Should().Be(500d);
-        activity.GetTagItem("db.client.connection.in_use").Should().Be(1);
-        activity.GetTagItem("db.client.connection.max").Should().Be(MaxSize);
+        activity.GetTagItem("db.client.connection.pool.in_use").Should().Be(1);
+        activity.GetTagItem("db.client.connection.pool.max").Should().Be(MaxSize);
         activity.GetTagItem("db.client.connection.checkout.connection_state").Should().Be("warmed_up");
         activity.TagObjects.Select(tag => tag.Key).Should().BeEquivalentTo(
             "db.client.connection.id",
             "db.server.connection.id",
             "db.client.connection.wait_time_ms",
-            "db.client.connection.in_use",
-            "db.client.connection.max",
+            "db.client.connection.pool.in_use",
+            "db.client.connection.pool.max",
             "db.client.connection.checkout.connection_state");
     }
 
@@ -109,7 +109,7 @@ public class MongoConnectionEventSubscriberTests : IDisposable
         }
 
         var activity = _recordedActivities.Should().HaveCount(MaxSize).And.Subject.Last();
-        activity.GetTagItem("db.client.connection.in_use").Should().Be(MaxSize);
+        activity.GetTagItem("db.client.connection.pool.in_use").Should().Be(MaxSize);
     }
 
     [Fact]
@@ -123,7 +123,7 @@ public class MongoConnectionEventSubscriberTests : IDisposable
         Publish(subscriber, new ConnectionPoolCheckedOutConnectionEvent(ConnectionId, TimeSpan.FromMilliseconds(500), 2));
 
         _recordedActivities.Should().AllSatisfy(activity =>
-            activity.GetTagItem("db.client.connection.in_use").Should().Be(1));
+            activity.GetTagItem("db.client.connection.pool.in_use").Should().Be(1));
     }
 
     [Fact]
@@ -144,8 +144,8 @@ public class MongoConnectionEventSubscriberTests : IDisposable
         activity.GetTagItem("db.client.connection.checkout.failure_reason").Should().Be(nameof(ConnectionCheckOutFailedReason.Timeout));
         activity.TagObjects.Select(tag => tag.Key).Should().BeEquivalentTo(
             "db.client.connection.wait_time_ms",
-            "db.client.connection.in_use",
-            "db.client.connection.max",
+            "db.client.connection.pool.in_use",
+            "db.client.connection.pool.max",
             "db.client.connection.checkout.connection_state",
             "db.client.connection.checkout.failure_reason");
     }
@@ -455,7 +455,7 @@ public class MongoConnectionEventSubscriberTests : IDisposable
             .Select(measurement => (int)measurement.Measurement)
             .Should().Equal(1, 1);
         _recordedActivities.Should().AllSatisfy(activity =>
-            activity.GetTagItem("db.client.connection.in_use").Should().Be(1));
+            activity.GetTagItem("db.client.connection.pool.in_use").Should().Be(1));
     }
 
     [Fact]
@@ -1085,13 +1085,13 @@ public class MongoConnectionEventSubscriberTests : IDisposable
     private static List<RecordedMeasurement> ConnectionCountMeasurements(List<RecordedMeasurement> measurements) =>
         measurements
             .Where(measurement =>
-                measurement.OfTheSubscriberOfTheTest && measurement.InstrumentName == "db.client.connection.in_use")
+                measurement.OfTheSubscriberOfTheTest && measurement.InstrumentName == "db.client.connection.pool.in_use")
             .ToList();
 
     private static List<RecordedMeasurement> AvailableConnectionMeasurements(List<RecordedMeasurement> measurements) =>
         measurements
             .Where(measurement =>
-                measurement.OfTheSubscriberOfTheTest && measurement.InstrumentName == "db.client.connection.available")
+                measurement.OfTheSubscriberOfTheTest && measurement.InstrumentName == "db.client.connection.pool.available")
             .ToList();
 
     private static List<RecordedMeasurement> ConnectingMeasurements(List<RecordedMeasurement> measurements) =>
@@ -1109,7 +1109,7 @@ public class MongoConnectionEventSubscriberTests : IDisposable
     private static List<RecordedMeasurement> MaxConnectionCountMeasurements(List<RecordedMeasurement> measurements) =>
         measurements
             .Where(measurement =>
-                measurement.OfTheSubscriberOfTheTest && measurement.InstrumentName == "db.client.connection.max")
+                measurement.OfTheSubscriberOfTheTest && measurement.InstrumentName == "db.client.connection.pool.max")
             .ToList();
 
     private static List<RecordedMeasurement> MaxConnectingMeasurements(List<RecordedMeasurement> measurements) =>
@@ -1145,7 +1145,7 @@ public class MongoConnectionEventSubscriberTests : IDisposable
         int idleAfterNoRequestsInSeconds = IdleAfterNoRequestsInSeconds) =>
         new(
             name,
-            new MongoConnectionTracingOptions
+            new MongoConnectionTelemetryOptions
             {
                 SlowCheckoutThresholdInMilliseconds = SlowCheckoutThresholdInMilliseconds,
                 IdleAfterNoRequestsInSeconds = idleAfterNoRequestsInSeconds

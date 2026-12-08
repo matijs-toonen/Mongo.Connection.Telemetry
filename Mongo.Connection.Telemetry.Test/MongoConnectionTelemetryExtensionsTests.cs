@@ -16,7 +16,7 @@ using Xunit;
 namespace Mongo.Connection.Telemetry.Test;
 
 [Collection("MongoConnectionTelemetry")]
-public class MongoConnectionTracingExtensionsTests
+public class MongoConnectionTelemetryExtensionsTests
 {
     private const string PoolName = "test-pool";
 
@@ -24,7 +24,7 @@ public class MongoConnectionTracingExtensionsTests
     public void SubscribeConnectionTracing_WithExplicitOptionsAndLoggerFactory_SubscribesWhenEnabled()
     {
         var clusterBuilder = new ClusterBuilder();
-        var options = new MongoConnectionTracingOptions { Enabled = true };
+        var options = new MongoConnectionTelemetryOptions { Enabled = true };
         var loggerFactory = NullLoggerFactory.Instance;
 
         var result = clusterBuilder.SubscribeConnectionTracing(PoolName, options, loggerFactory);
@@ -36,7 +36,7 @@ public class MongoConnectionTracingExtensionsTests
     public void SubscribeConnectionTracing_WithExplicitOptionsAndLoggerFactory_DoesNotSubscribeWhenDisabled()
     {
         var clusterBuilder = new ClusterBuilder();
-        var options = new MongoConnectionTracingOptions { Enabled = false };
+        var options = new MongoConnectionTelemetryOptions { Enabled = false };
         var loggerFactory = NullLoggerFactory.Instance;
 
         var result = clusterBuilder.SubscribeConnectionTracing(PoolName, options, loggerFactory);
@@ -51,7 +51,7 @@ public class MongoConnectionTracingExtensionsTests
     public void SubscribeConnectionTracing_WithExplicitOptionsAndLoggerFactory_ThrowsOnInvalidName(string? invalidName)
     {
         var clusterBuilder = new ClusterBuilder();
-        var options = new MongoConnectionTracingOptions();
+        var options = new MongoConnectionTelemetryOptions();
 
         var act = () => clusterBuilder.SubscribeConnectionTracing(invalidName!, options, NullLoggerFactory.Instance);
 
@@ -62,12 +62,12 @@ public class MongoConnectionTracingExtensionsTests
     public void SubscribeConnectionTracing_WithExplicitOptionsAndLoggerFactory_ThrowsOnNullArguments()
     {
         var clusterBuilder = new ClusterBuilder();
-        var options = new MongoConnectionTracingOptions();
+        var options = new MongoConnectionTelemetryOptions();
 
-        var actNullBuilder = () => MongoConnectionTracingExtensions.SubscribeConnectionTracing(null!, PoolName, options, NullLoggerFactory.Instance);
+        var actNullBuilder = () => MongoConnectionTelemetryExtensions.SubscribeConnectionTracing(null!, PoolName, options, NullLoggerFactory.Instance);
         actNullBuilder.Should().Throw<ArgumentNullException>();
 
-        var actNullOptions = () => clusterBuilder.SubscribeConnectionTracing(PoolName, (MongoConnectionTracingOptions)null!, NullLoggerFactory.Instance);
+        var actNullOptions = () => clusterBuilder.SubscribeConnectionTracing(PoolName, (MongoConnectionTelemetryOptions)null!, NullLoggerFactory.Instance);
         actNullOptions.Should().Throw<ArgumentNullException>();
     }
 
@@ -75,11 +75,27 @@ public class MongoConnectionTracingExtensionsTests
     public void SubscribeConnectionTracing_WithExplicitOptions_DefaultsLoggerFactoryWhenNull()
     {
         var clusterBuilder = new ClusterBuilder();
-        var options = new MongoConnectionTracingOptions { Enabled = true };
+        var options = new MongoConnectionTelemetryOptions { Enabled = true };
 
         var result = clusterBuilder.SubscribeConnectionTracing(PoolName, options, null);
 
         result.Should().BeSameAs(clusterBuilder);
+    }
+
+    [Fact]
+    public void SubscribeConnectionTracing_WithLegacyTracingOptions_SubscribesSuccessfully()
+    {
+#pragma warning disable CS0618 // Type or member is obsolete
+        var clusterBuilder = new ClusterBuilder();
+        var legacyOptions = new MongoConnectionTracingOptions { Enabled = true };
+
+        var result = clusterBuilder.SubscribeConnectionTracing(PoolName, legacyOptions, NullLoggerFactory.Instance);
+
+        result.Should().BeSameAs(clusterBuilder);
+
+        var actNullOptions = () => clusterBuilder.SubscribeConnectionTracing(PoolName, (MongoConnectionTracingOptions)null!, NullLoggerFactory.Instance);
+        actNullOptions.Should().Throw<ArgumentNullException>();
+#pragma warning restore CS0618
     }
 
     [Fact]
@@ -140,7 +156,7 @@ public class MongoConnectionTracingExtensionsTests
     [Fact]
     public void SubscribeConnectionTracing_WithOptionsActionAndLoggerFactory_ThrowsOnNullBuilder()
     {
-        var act = () => MongoConnectionTracingExtensions.SubscribeConnectionTracing(null!, PoolName);
+        var act = () => MongoConnectionTelemetryExtensions.SubscribeConnectionTracing(null!, PoolName);
 
         act.Should().Throw<ArgumentNullException>();
     }
@@ -160,7 +176,7 @@ public class MongoConnectionTracingExtensionsTests
     [Fact]
     public void AddMongoConnectionTracing_ThrowsOnNullBuilder()
     {
-        var act = () => MongoConnectionTracingExtensions.AddMongoConnectionTracing(null!);
+        var act = () => MongoConnectionTelemetryExtensions.AddMongoConnectionTracing(null!);
         act.Should().Throw<ArgumentNullException>();
     }
 
@@ -196,7 +212,7 @@ public class MongoConnectionTracingExtensionsTests
     [Fact]
     public void AddMongoConnectionMetrics_ThrowsOnNullBuilder()
     {
-        var act = () => MongoConnectionTracingExtensions.AddMongoConnectionMetrics(null!);
+        var act = () => MongoConnectionTelemetryExtensions.AddMongoConnectionMetrics(null!);
         act.Should().Throw<ArgumentNullException>();
     }
 
@@ -216,7 +232,7 @@ public class MongoConnectionTracingExtensionsTests
 
         var subscriber = new MongoConnectionEventSubscriber(
             "custom-boundaries-test",
-            new MongoConnectionTracingOptions(),
+            new MongoConnectionTelemetryOptions(),
             NullLogger.Instance);
         var serverId = new ServerId(new ClusterId(), new DnsEndPoint("custom-boundaries-host", 27017));
         var connectionId = new ConnectionId(serverId, 1);

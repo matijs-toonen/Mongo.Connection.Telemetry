@@ -691,8 +691,10 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
         public int ExchangeLeastAvailableConnections()
         {
             var current = AvailableConnections;
+            // Set the least available connections to the current value, is important as this will be the baseline for the next collect.
             var least = Interlocked.Exchange(ref _leastAvailableConnections, current);
-            return least == int.MaxValue ? current : Math.Min(least, current);
+            // As least returns the previous value, we need to compare whether it was previously lower than current OR that current is now lower.
+            return Math.Min(least, current);
         }
 
         /// <summary>

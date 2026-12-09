@@ -7,22 +7,22 @@ using OpenTelemetry.Trace;
 namespace Mongo.Connection.Telemetry;
 
 /// <summary>
-/// Startup extensions for the MongoDb connection tracing and metrics.
+/// Startup extensions for configuring MongoDb connection pool telemetry, including tracing and metrics.
 /// </summary>
-public static class MongoConnectionTracingExtensions
+public static class MongoConnectionTelemetryExtensions
 {
     /// <summary>
-    /// Subscribes the connection tracing on a MongoDb client that is being built using explicit options and logger factory.
+    /// Subscribes connection pool telemetry (tracing and metrics) on a MongoDb client that is being built, using explicit options and an optional logger factory.
     /// </summary>
     /// <param name="clusterBuilder">The cluster builder to configure.</param>
-    /// <param name="name">Name identifying the client belongs to.</param>
-    /// <param name="options">Settings for tracing and metrics.</param>
-    /// <param name="loggerFactory">Logger factory used to create subscriber loggers.</param>
+    /// <param name="name">Unique name identifying the client instance, used in log messages and metric tags.</param>
+    /// <param name="options">Settings for the connection pool tracing and metrics.</param>
+    /// <param name="loggerFactory">Optional logger factory used to create subscriber loggers. Defaults to <see cref="NullLoggerFactory.Instance"/> if not provided.</param>
     /// <returns>The cluster builder for chaining.</returns>
     public static ClusterBuilder SubscribeConnectionTracing(
         this ClusterBuilder clusterBuilder,
         string name,
-        MongoConnectionTracingOptions options,
+        MongoConnectionTelemetryOptions options,
         ILoggerFactory? loggerFactory = null)
     {
         ArgumentNullException.ThrowIfNull(clusterBuilder);
@@ -40,34 +40,34 @@ public static class MongoConnectionTracingExtensions
     }
 
     /// <summary>
-    /// Subscribes the connection tracing on a MongoDb client that is being built using an optional options configuration delegate and logger factory.
+    /// Subscribes connection pool telemetry (tracing and metrics) on a MongoDb client that is being built, using an optional configuration delegate and an optional logger factory.
     /// </summary>
     /// <param name="clusterBuilder">The cluster builder to configure.</param>
-    /// <param name="name">Name identifying the client belongs to.</param>
-    /// <param name="configureOptions">An optional delegate to configure the tracing and metrics options.</param>
+    /// <param name="name">Unique name identifying the client instance, used in log messages and metric tags.</param>
+    /// <param name="configureOptions">An optional delegate to configure the telemetry options.</param>
     /// <param name="loggerFactory">Optional logger factory used to create subscriber loggers. Defaults to <see cref="NullLoggerFactory.Instance"/> if not provided.</param>
     /// <returns>The cluster builder for chaining.</returns>
     public static ClusterBuilder SubscribeConnectionTracing(
         this ClusterBuilder clusterBuilder,
         string name,
-        Action<MongoConnectionTracingOptions>? configureOptions = null,
+        Action<MongoConnectionTelemetryOptions>? configureOptions = null,
         ILoggerFactory? loggerFactory = null)
     {
-        var options = new MongoConnectionTracingOptions();
+        var options = new MongoConnectionTelemetryOptions();
         configureOptions?.Invoke(options);
         return clusterBuilder.SubscribeConnectionTracing(name, options, loggerFactory);
     }
 
     /// <summary>
-    /// Creates the subscriber, or <see langword="null"/> when the tracing and metrics are disabled.
+    /// Creates the subscriber, or <see langword="null"/> when the telemetry (tracing and metrics) is disabled.
     /// </summary>
-    /// <param name="name">Name identifying the client belongs to.</param>
-    /// <param name="options">Settings for the tracing and metrics.</param>
+    /// <param name="name">Unique name identifying the client instance.</param>
+    /// <param name="options">Settings for the telemetry.</param>
     /// <param name="loggerFactory">Logger factory used to create subscriber loggers.</param>
-    /// <returns>A new <see cref="MongoConnectionEventSubscriber"/> instance, or null if disabled.</returns>
+    /// <returns>A new <see cref="MongoConnectionEventSubscriber"/> instance, or <see langword="null"/> if disabled.</returns>
     private static MongoConnectionEventSubscriber? CreateSubscriber(
         string name,
-        MongoConnectionTracingOptions options,
+        MongoConnectionTelemetryOptions options,
         ILoggerFactory loggerFactory)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -80,7 +80,7 @@ public static class MongoConnectionTracingExtensions
     }
 
     /// <summary>
-    /// Adds the MongoDB connection tracing activity source to the OpenTelemetry tracer provider builder.
+    /// Adds the MongoDb connection pool tracing activity source (<see cref="MongoConnectionEventSubscriber.ActivitySourceName"/>) to the OpenTelemetry tracer provider builder.
     /// </summary>
     /// <param name="tracerProviderBuilder">The tracer provider builder to configure.</param>
     /// <returns>The tracer provider builder for chaining.</returns>
@@ -91,10 +91,10 @@ public static class MongoConnectionTracingExtensions
     }
 
     /// <summary>
-    /// Adds the MongoDB connection metrics meter to the OpenTelemetry meter provider builder.
+    /// Adds the MongoDb connection pool metrics meter (<see cref="MongoConnectionEventSubscriber.MeterName"/>) to the OpenTelemetry meter provider builder.
     /// </summary>
     /// <param name="metricProviderBuilder">The meter provider builder to configure.</param>
-    /// <param name="bucketHistogramConfiguration">Optional explicit bucket histogram configuration for the meter views. Defaults to explicit boundaries: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 50, 100, 250, 500, 1000, 5000, 10_000] if not provided.</param>
+    /// <param name="bucketHistogramConfiguration">Optional explicit bucket histogram configuration for the connection wait time histogram view. Defaults to explicit boundaries: [0, 0.25d, 0.5d, 0.75d, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 50, 100, 250, 500, 1000, 5000, 10_000] if not provided.</param>
     /// <returns>The meter provider builder for chaining.</returns>
     public static MeterProviderBuilder AddMongoConnectionMetrics(this MeterProviderBuilder metricProviderBuilder, ExplicitBucketHistogramConfiguration? bucketHistogramConfiguration = null)
     {

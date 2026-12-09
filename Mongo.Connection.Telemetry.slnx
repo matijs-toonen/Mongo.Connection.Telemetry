@@ -9,6 +9,7 @@
     <File Path=".editorconfig" />
     <File Path=".github/workflows/release.yaml" />
     <File Path=".gitignore" />
+    <File Path="CHANGELOG.md" />
     <File Path="LICENSE" />
     <File Path="README.md" />
   </Folder>

@@ -34,7 +34,7 @@ builder.Services.AddOpenTelemetry()
 ```
 
 By default, `AddMongoConnectionMetrics` configures an `ExplicitBucketHistogramConfiguration` view for the meter with the following default bucket boundaries (in milliseconds):
-`[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 50, 100, 250, 500, 1000, 5000, 10_000]`.
+`[0, 0.25, 0.5, 0.75, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 50, 100, 250, 500, 1000, 5000, 10_000]`.
 
 You can optionally customize the bucket boundaries by passing a custom `ExplicitBucketHistogramConfiguration`:
 
@@ -92,7 +92,7 @@ services.AddSingleton<IMongoClient>(sp =>
 {
     var settings = MongoClientSettings.FromConnectionString("mongodb://localhost:27017");
     var loggerFactory = sp.GetService<ILoggerFactory>();
-    var options = sp.GetRequiredService<IOptions<MongoConnectionTracingOptions>>().Value;
+    var options = sp.GetRequiredService<IOptions<MongoConnectionTelemetryOptions>>().Value;
 
     settings.ClusterConfigurator = clusterBuilder =>
     {
@@ -105,7 +105,7 @@ services.AddSingleton<IMongoClient>(sp =>
 
 ## Configuration
 
-Connection pool telemetry is configured using `MongoConnectionTracingOptions`. You can configure options via `appsettings.json` using the .NET Options pattern, or inline via code.
+Connection pool telemetry is configured using `MongoConnectionTelemetryOptions`. You can configure options via `appsettings.json` using the .NET Options pattern, or inline via code.
 
 ### Available Settings
 
@@ -130,7 +130,7 @@ Add the configuration section to your `appsettings.json`:
 Register the options in your dependency injection container (`Program.cs`):
 
 ```csharp
-builder.Services.Configure<MongoConnectionTracingOptions>(
+builder.Services.Configure<MongoConnectionTelemetryOptions>(
     builder.Configuration.GetSection("MongoConnectionTelemetry"));
 ```
 
@@ -140,18 +140,23 @@ builder.Services.Configure<MongoConnectionTracingOptions>(
 - **ActivitySource**: `Mongo.Connection.Telemetry`
 - **Activity Name**: `MongoDb connection received from pool`
 - **Tags**:
+  - `db.client.connection.id`: Driver local connection identifier (`LocalValue` / `LongLocalValue`).
+  - `db.server.connection.id`: MongoDB server connection identifier (`ServerValue` / `LongServerValue`), when available.
   - `db.client.connection.wait_time_ms`: Wait time in milliseconds.
-  - `db.client.connection.count`: Number of connections in use.
-  - `db.client.connection.max`: Maximum connection pool size.
+  - `db.client.connection.pool.in_use`: Number of connections currently in use.
+  - `db.client.connection.pool.max`: Maximum connection pool size.
   - `db.client.connection.checkout.connection_state`: Whether the checkout initialized a new connection (`initializing`) or used a warmed up connection (`warmed_up`).
   - `db.client.connection.checkout.failure_reason`: Reason for checkout failure (when failed).
 
 ### Metrics
 - **Meter**: `Mongo.Connection.Telemetry`
 - **Instruments**:
-  - `db.client.connection.count` (*ObservableGauge*): Highest number of connections in use since the previous collection.
+  - `db.client.connection.pool.in_use` (*ObservableGauge*): Highest number of connections in use since the previous collection.
+  - `db.client.connection.pool.available` (*ObservableGauge*): Lowest number of warmed-up connections available since the previous collection.
+  - `db.client.connection.connecting` (*ObservableGauge*): Highest number of connections being established concurrently since the previous collection.
   - `db.client.connection.wait_queue` (*ObservableGauge*): Highest number of requests waiting for a connection since the previous collection.
-  - `db.client.connection.max` (*ObservableUpDownCounter*): Maximum configured pool size.
+  - `db.client.connection.pool.max` (*ObservableGauge*): Maximum configured pool size.
+  - `db.client.connection.max_connecting` (*ObservableGauge*): Maximum number of connections the pool may establish concurrently (`maxConnecting`).
   - `db.client.connection.wait_time` (*Histogram*): Time spent waiting to obtain a connection from the pool.
 - **Tags** (on every measurement):
   - `db.client.connection.name`: Name identifying the client instance.

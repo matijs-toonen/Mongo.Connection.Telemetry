@@ -26,29 +26,49 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      # Tags the current commit with the version declared in the csproj (<version>),
-      # so MinVer picks it up as the package version for this build.
-      - name: Tag Commit With csproj Version
-        if: github.ref == 'refs/heads/main'
+      # MinVer ignores the csproj <version> and derives the version from git tags only
+      # (the latest tag is bumped, e.g. 1.0.2-preview.0.13). Reading the csproj version here
+      # and setting MinVerMinimumMajorMinor makes it the base version for every build in this job.
+      - name: Read csproj Version
         run: |
           VERSION=$(sed -n 's:.*<[Vv]ersion>\(.*\)</[Vv]ersion>.*:\1:p' Mongo.Connection.Telemetry/Mongo.Connection.Telemetry.csproj | head -n 1)
           if [ -z "$VERSION" ]; then
             echo "Could not read <version> from Mongo.Connection.Telemetry/Mongo.Connection.Telemetry.csproj" >&2
             exit 1
           fi
-          TAG="v$VERSION"
-          echo "Version from csproj: $VERSION (tag: $TAG)"
-          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-            echo "Tag $TAG already exists locally - skipping."
-          elif git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
-            echo "Tag $TAG already exists on origin - fetching it."
-            git fetch origin "refs/tags/$TAG:refs/tags/$TAG"
-          else
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag -a "$TAG" -m "Release $TAG"
-            git push origin "refs/tags/$TAG"
+          MAJOR_MINOR=$(echo "$VERSION" | cut -d. -f1,2)
+          echo "Version from csproj: $VERSION (base: $MAJOR_MINOR.0)"
+          echo "PROJECT_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "MinVerMinimumMajorMinor=$MAJOR_MINOR" >> "$GITHUB_ENV"
+
+      # Only main produces a release: the csproj version is tagged on the current commit so MinVer
+      # yields the plain version (no preview suffix). Any other branch builds a preview version.
+      # Any failure here (including an existing tag pointing elsewhere) fails the whole pipeline.
+      - name: Tag Commit With csproj Version
+        if: github.ref == 'refs/heads/main'
+        run: |
+          TAG="v$PROJECT_VERSION"
+          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            if [ -n "$(git ls-remote --tags origin "refs/tags/$TAG")" ]; then
+              echo "Tag $TAG already exists on origin - fetching it."
+              git fetch origin "refs/tags/$TAG:refs/tags/$TAG"
+            fi
           fi
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            TARGET=$(git rev-parse "refs/tags/$TAG^{commit}")
+            HEAD_SHA=$(git rev-parse HEAD)
+            if [ "$TARGET" != "$HEAD_SHA" ]; then
+              echo "Tag $TAG already exists but points to $TARGET, not to HEAD ($HEAD_SHA). Bump the csproj version." >&2
+              exit 1
+            fi
+            echo "Tag $TAG already points to HEAD - nothing to do."
+            exit 0
+          fi
+          echo "Creating tag $TAG on $(git rev-parse --short HEAD)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "Release $TAG"
+          git push origin "refs/tags/$TAG"
 
       - name: Setup .NET SDK
         uses: actions/setup-dotnet@v4

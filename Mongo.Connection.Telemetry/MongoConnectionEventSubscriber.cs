@@ -518,10 +518,7 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
 
         public int ConnectionsInUse => Volatile.Read(ref _connectionsInUse);
 
-        public int AvailableConnections =>
-            _maxPoolSize > 0
-                ? Math.Min(Volatile.Read(ref _availableConnections), Math.Max(0, _maxPoolSize - ConnectionsInUse))
-                : Volatile.Read(ref _availableConnections);
+        public int AvailableConnections => CapAvailableConnections(Volatile.Read(ref _availableConnections));
 
         public int Connecting => Volatile.Read(ref _connectingCount);
 
@@ -636,9 +633,9 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
 
         public bool TryAcquireAvailableConnection()
         {
-            if (TryDecrement(ref _availableConnections))
+            if (TryDecrement(ref _availableConnections, out var remaining))
             {
-                TrackLeastAvailableConnections();
+                TrackLeast(ref _leastAvailableConnections, CapAvailableConnections(remaining));
                 return true;
             }
 
@@ -650,9 +647,9 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
 
         public bool TryRemoveAvailableConnection()
         {
-            if (TryDecrement(ref _availableConnections))
+            if (TryDecrement(ref _availableConnections, out var remaining))
             {
-                TrackLeastAvailableConnections();
+                TrackLeast(ref _leastAvailableConnections, CapAvailableConnections(remaining));
                 return true;
             }
 
@@ -722,6 +719,11 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
             _connectingOperations.Clear();
         }
 
+        private int CapAvailableConnections(int available) =>
+            _maxPoolSize > 0
+                ? Math.Min(available, Math.Max(0, _maxPoolSize - ConnectionsInUse))
+                : available;
+
         private static TagList AppendConnectionState(TagList baseTags, string connectionState)
         {
             baseTags.Add(ConnectionStateTagName, connectionState);
@@ -775,18 +777,22 @@ public sealed class MongoConnectionEventSubscriber : IEventSubscriber
             }
         }
 
-        private static bool TryDecrement(ref int value)
+        private static bool TryDecrement(ref int value) => TryDecrement(ref value, out _);
+
+        private static bool TryDecrement(ref int value, out int newValue)
         {
             while (true)
             {
                 var currentValue = Volatile.Read(ref value);
                 if (currentValue == 0)
                 {
+                    newValue = 0;
                     return false;
                 }
 
                 if (Interlocked.CompareExchange(ref value, currentValue - 1, currentValue) == currentValue)
                 {
+                    newValue = currentValue - 1;
                     return true;
                 }
             }

@@ -437,7 +437,7 @@ public class MongoConnectionEventSubscriberTests : IDisposable
     }
 
     [Fact]
-    public void ConnectionCountNeverBecomesNegative()
+    public void ConnectionCountFollowsCheckoutsAndCheckIns()
     {
         var measurements = new List<RecordedMeasurement>();
         using var listener = CreateMeterListener(measurements);
@@ -446,7 +446,6 @@ public class MongoConnectionEventSubscriberTests : IDisposable
 
         Publish(subscriber, new ConnectionPoolCheckedOutConnectionEvent(ConnectionId, TimeSpan.Zero, 1));
         Publish(subscriber, new ConnectionPoolCheckedInConnectionEvent(ConnectionId, TimeSpan.Zero, 1));
-        Publish(subscriber, new ConnectionPoolCheckedInConnectionEvent(ConnectionId, TimeSpan.Zero, 2));
         listener.RecordObservableInstruments();
         Publish(subscriber, new ConnectionPoolCheckedOutConnectionEvent(ConnectionId, TimeSpan.FromMilliseconds(500), 2));
         listener.RecordObservableInstruments();
@@ -480,6 +479,7 @@ public class MongoConnectionEventSubscriberTests : IDisposable
         using var listener = CreateMeterListener(measurements);
         var subscriber = CreateSubscriber(idleAfterNoRequestsInSeconds: 0);
         Publish(subscriber, new ConnectionPoolOpenedEvent(ServerId, new ConnectionPoolSettings(maxConnections: MaxSize)));
+        Publish(subscriber, new ConnectionPoolCheckingOutConnectionEvent(ServerId, operationId: 1));
         Publish(subscriber, new ConnectionPoolCheckedOutConnectionEvent(ConnectionId, TimeSpan.Zero, 1));
         Publish(subscriber, new ConnectionPoolCheckedInConnectionEvent(ConnectionId, TimeSpan.Zero, 1));
 
@@ -535,6 +535,7 @@ public class MongoConnectionEventSubscriberTests : IDisposable
         using var listener = CreateMeterListener(measurements);
         var subscriber = CreateSubscriber(idleAfterNoRequestsInSeconds: 0);
         Publish(subscriber, new ConnectionPoolOpenedEvent(ServerId, new ConnectionPoolSettings(maxConnections: MaxSize)));
+        Publish(subscriber, new ConnectionPoolCheckingOutConnectionEvent(ServerId, operationId: 1));
         Publish(subscriber, new ConnectionPoolCheckedOutConnectionEvent(ConnectionId, TimeSpan.Zero, 1));
 
         listener.RecordObservableInstruments();
@@ -781,7 +782,6 @@ public class MongoConnectionEventSubscriberTests : IDisposable
         Publish(subscriber, new ConnectionPoolRemovingConnectionEvent(ConnectionId, operationId: null));
         listener.RecordObservableInstruments();
 
-        Publish(subscriber, new ConnectionPoolRemovingConnectionEvent(secondConnectionId, operationId: null));
         Publish(subscriber, new ConnectionPoolRemovingConnectionEvent(secondConnectionId, operationId: null));
         listener.RecordObservableInstruments();
 
